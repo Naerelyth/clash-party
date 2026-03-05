@@ -175,7 +175,7 @@ async function requireWriteAccess(
   }
   if (config.mcpEnabled !== true || config.mcpAllowWrites !== true) {
     throw new ToolError(
-      'MCP is read-only. Enable write operations in Clash Party settings.',
+      'MCP is read-only. Enable write operations in Mihomo Party settings.',
       'READ_ONLY'
     )
   }
@@ -202,12 +202,12 @@ async function approveMutation(summary: string): Promise<void> {
         : await dialog.showMessageBox(options)
   } catch {
     throw new ToolError(
-      'Local confirmation could not be displayed. Open Clash Party and retry.',
+      'Local confirmation could not be displayed. Open Mihomo Party and retry.',
       'APPROVAL_UNAVAILABLE'
     )
   }
   if (decision.response !== 1)
-    throw new ToolError('Operation was denied in Clash Party.', 'USER_DENIED')
+    throw new ToolError('Operation was denied in Mihomo Party.', 'USER_DENIED')
 }
 
 export function createMcpServer(expectedToken?: string, requestSignal?: AbortSignal): McpServer {
@@ -232,7 +232,7 @@ export function createMcpServer(expectedToken?: string, requestSignal?: AbortSig
       name,
       {
         description: mutation
-          ? `${description} Requires write permission. Local confirmation is required unless auto-approval is enabled in Clash Party settings.`
+          ? `${description} Requires write permission. Local confirmation is required unless auto-approval is enabled in Mihomo Party settings.`
           : description,
         inputSchema: schema,
         annotations: {
@@ -276,7 +276,7 @@ export function createMcpServer(expectedToken?: string, requestSignal?: AbortSig
             const current = await requireWriteAccess(approvedToken)
             if (policy.autoApprove && !current.autoApprove) {
               throw new ToolError(
-                'Automatic approval was disabled. Retry and confirm the operation in Clash Party.',
+                'Automatic approval was disabled. Retry and confirm the operation in Mihomo Party.',
                 'APPROVAL_REQUIRED'
               )
             }

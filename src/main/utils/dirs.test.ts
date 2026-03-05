@@ -36,7 +36,7 @@ function writeFixture(filePath: string, content: string): void {
 }
 
 beforeEach(() => {
-  tmpRoot = mkdtempSync(path.join(tmpdir(), 'clash-party-dirs-'))
+  tmpRoot = mkdtempSync(path.join(tmpdir(), 'mihomo-party-dirs-'))
   appDataDir = path.join(tmpRoot, 'app-data')
   exeDir = path.join(tmpRoot, 'runtime', 'Electron.app', 'Contents', 'MacOS')
   packaged = false

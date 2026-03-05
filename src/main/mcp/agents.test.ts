@@ -44,14 +44,14 @@ describe('Agent configuration edits', () => {
     const original = {
       account: { id: 'owner' },
       projects: { '/work': { mcpServers: { local: { command: 'untouched' } } } },
-      mcpServers: { other: { command: 'untouched' }, 'clash-party': { command: 'old' } }
+      mcpServers: { other: { command: 'untouched' }, 'mihomo-party': { command: 'old' } }
     }
     const result = JSON.parse(updateClaudeConfig(JSON.stringify(original), connection))
     expect(result).toEqual({
       ...original,
       mcpServers: {
         other: original.mcpServers.other,
-        'clash-party': { type: 'http', ...connection }
+        'mihomo-party': { type: 'http', ...connection }
       }
     })
   })
@@ -70,7 +70,7 @@ describe('Agent configuration edits', () => {
     const result = updateClaudeConfig(source, connection)
     expect(result).toContain('"account": 123456789012345678901')
     expect(result).toContain('"other": { "setting" : true }')
-    expect(JSON.parse(result).mcpServers['clash-party']).toEqual({ type: 'http', ...connection })
+    expect(JSON.parse(result).mcpServers['mihomo-party']).toEqual({ type: 'http', ...connection })
   })
 
   it('rejects JSON layouts whose duplicate keys would shadow the imported server', () => {
@@ -83,11 +83,11 @@ describe('Agent configuration edits', () => {
     '',
     '# Keep comment\nmodel = "example"\n',
     '[mcp_servers.other]\ncommand = "untouched"\n',
-    '[mcp_servers.clash-party]\ncommand = "old"\nargs = ["old"]\n',
-    '["mcp_servers"."clash-party"]\nurl = "old"\n[mcp_servers.clash-party.http_headers]\nOld = "old"\n',
-    '[mcp_servers]\nclash-party = { command = "old" }\nother = { command = "untouched" }\n',
-    'mcp_servers.clash-party.url = "old"\nmcp_servers.other.command = "untouched"\n',
-    'mcp_servers = { other = { command = "untouched" }, clash-party = { url = "old" } }\n',
+    '[mcp_servers.mihomo-party]\ncommand = "old"\nargs = ["old"]\n',
+    '["mcp_servers"."mihomo-party"]\nurl = "old"\n[mcp_servers.mihomo-party.http_headers]\nOld = "old"\n',
+    '[mcp_servers]\nmihomo-party = { command = "old" }\nother = { command = "untouched" }\n',
+    'mcp_servers.mihomo-party.url = "old"\nmcp_servers.other.command = "untouched"\n',
+    'mcp_servers = { other = { command = "untouched" }, mihomo-party = { url = "old" } }\n',
     'mcp_servers = { other = { command = "untouched" } }\n',
     'mcp_servers = {}\n'
   ])('imports Codex with existing tables, quoted keys and inline tables: %s', (source) => {
@@ -98,7 +98,7 @@ describe('Agent configuration edits', () => {
       ...before,
       mcp_servers: {
         ...(before.mcp_servers as object | undefined),
-        'clash-party': codexEntry
+        'mihomo-party': codexEntry
       }
     })
     expect(parseCodex(updateCodexConfig(result, connection))).toEqual(after)
@@ -107,11 +107,11 @@ describe('Agent configuration edits', () => {
   it('preserves comments and unrelated TOML text including multiline strings', () => {
     const untouched =
       '[mcp_servers.other]\ncommand = "other"\n# Keep this\nargs = [ "one", "two" ]\n' +
-      '[profiles.example]\nprompt = """\n[mcp_servers.clash-party]\nThis is a string.\n"""\n'
+      '[profiles.example]\nprompt = """\n[mcp_servers.mihomo-party]\nThis is a string.\n"""\n'
     const source =
       '# Custom model\nmodel = "mine"\n' +
-      '[mcp_servers.clash-party]\ncommand = "old"\n' +
-      '[mcp_servers.clash-party.env]\nOLD = "secret"\n' +
+      '[mcp_servers.mihomo-party]\ncommand = "old"\n' +
+      '[mcp_servers.mihomo-party.env]\nOLD = "secret"\n' +
       untouched
     const result = updateCodexConfig(source, connection)
     expect(result).toContain('# Custom model\nmodel = "mine"\n')
@@ -119,7 +119,7 @@ describe('Agent configuration edits', () => {
     expect(result).not.toContain('OLD = "secret"')
     expect(parseCodex(result).mcp_servers).toEqual({
       other: { command: 'other', args: ['one', 'two'] },
-      'clash-party': codexEntry
+      'mihomo-party': codexEntry
     })
   })
 
@@ -127,7 +127,7 @@ describe('Agent configuration edits', () => {
     '[broken',
     'mcp_servers = []',
     'mcp_servers = "text"',
-    'mcp_servers = { clash-party = 1 }\n[mcp_servers.clash-party]\nurl = "duplicate"'
+    'mcp_servers = { mihomo-party = 1 }\n[mcp_servers.mihomo-party]\nurl = "duplicate"'
   ])('refuses broken Codex config: %s', (source) => {
     expect(() => updateCodexConfig(source, connection)).toThrowError(
       new AgentImportError('invalidConfig')
@@ -137,11 +137,11 @@ describe('Agent configuration edits', () => {
   it('escapes token characters as data in both formats', () => {
     const special = { ...connection, headers: { Authorization: 'Bearer "\'\\#&?=+' } }
     expect(parseCodex(updateCodexConfig('', special)).mcp_servers).toEqual({
-      'clash-party': { url: special.url, http_headers: special.headers }
+      'mihomo-party': { url: special.url, http_headers: special.headers }
     })
-    expect(JSON.parse(updateClaudeConfig('{}', special)).mcpServers['clash-party'].headers).toEqual(
-      special.headers
-    )
+    expect(
+      JSON.parse(updateClaudeConfig('{}', special)).mcpServers['mihomo-party'].headers
+    ).toEqual(special.headers)
   })
 })
 
@@ -150,7 +150,7 @@ describe('Agent import boundaries', () => {
   let config: IAppConfig
   beforeEach(async () => {
     vi.resetAllMocks()
-    home = await mkdtemp(join(tmpdir(), 'clash-party-agent-'))
+    home = await mkdtemp(join(tmpdir(), 'mihomo-party-agent-'))
     vi.stubEnv('CODEX_HOME', '')
     vi.stubEnv('CLAUDE_CONFIG_DIR', '')
     native.getPath.mockReturnValue(home)
@@ -201,7 +201,7 @@ describe('Agent import boundaries', () => {
     expect(url.protocol).toBe('cursor:')
     expect(url.host).toBe('anysphere.cursor-deeplink')
     expect(url.pathname).toBe('/mcp/install')
-    expect(url.searchParams.get('name')).toBe('clash-party')
+    expect(url.searchParams.get('name')).toBe('mihomo-party')
     const encoded = url.searchParams.get('config')
     expect(encoded).toBeTruthy()
     expect(JSON.parse(Buffer.from(encoded ?? '', 'base64').toString())).toEqual(connection)
@@ -213,7 +213,7 @@ describe('Agent import boundaries', () => {
     const url = native.openExternal.mock.calls[0][0] as string
     expect(url.startsWith('vscode:mcp/install?')).toBe(true)
     expect(JSON.parse(decodeURIComponent(url.split('?')[1]))).toEqual({
-      name: 'clash-party',
+      name: 'mihomo-party',
       type: 'http',
       ...connection
     })
@@ -242,10 +242,10 @@ describe('Agent import boundaries', () => {
       expect(await importMcpAgent(agent)).toEqual({ status: 'imported' })
       const text = await readFile(file, 'utf8')
       if (agent === 'codex') {
-        expect(parseCodex(text).mcp_servers).toEqual({ 'clash-party': codexEntry })
+        expect(parseCodex(text).mcp_servers).toEqual({ 'mihomo-party': codexEntry })
       } else {
         expect(JSON.parse(text).mcpServers).toEqual({
-          'clash-party': { type: 'http', ...connection }
+          'mihomo-party': { type: 'http', ...connection }
         })
       }
       if (process.platform !== 'win32') expect((await lstat(file)).mode & 0o777).toBe(0o600)

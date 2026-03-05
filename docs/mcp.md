@@ -14,16 +14,16 @@
 
 在「设置 → MCP → 一键导入 Agent」选择客户端。导入前会先保存当前端口和 Token；必须已启用 MCP。
 
-| 客户端      | 导入方式                                                                                                                                     |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Cursor      | 调用原生 `cursor://…/mcp/install` 协议，在 Cursor 确认安装                                                                                   |
-| VS Code     | 调用原生 `vscode:mcp/install` 协议，在 VS Code 确认安装                                                                                      |
-| Claude Code | 本机确认后，在 `~/.claude.json` 的 `mcpServers.clash-party` 添加或替换 HTTP 服务；设置了 `CLAUDE_CONFIG_DIR` 时使用该目录下的 `.claude.json` |
-| Codex       | 本机确认后，在 `~/.codex/config.toml` 的 `mcp_servers.clash-party` 添加或替换 HTTP 服务；设置了 `CODEX_HOME` 时使用该目录下的 `config.toml`  |
+| 客户端      | 导入方式                                                                                                                                      |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cursor      | 调用原生 `cursor://…/mcp/install` 协议，在 Cursor 确认安装                                                                                    |
+| VS Code     | 调用原生 `vscode:mcp/install` 协议，在 VS Code 确认安装                                                                                       |
+| Claude Code | 本机确认后，在 `~/.claude.json` 的 `mcpServers.mihomo-party` 添加或替换 HTTP 服务；设置了 `CLAUDE_CONFIG_DIR` 时使用该目录下的 `.claude.json` |
+| Codex       | 本机确认后，在 `~/.codex/config.toml` 的 `mcp_servers.mihomo-party` 添加或替换 HTTP 服务；设置了 `CODEX_HOME` 时使用该目录下的 `config.toml`  |
 
 配置只包含本机 MCP 地址和 Bearer 鉴权头，不会开启 MCP 写权限。导入接口仅接受上述客户端标识，不接受自定义链接、命令、路径或配置内容，也不会作为 MCP 工具暴露。Cursor / VS Code 的安装链接直接交给本机协议处理程序，不经过网页跳转；需预先安装客户端并注册其协议处理程序。Token 随安装配置交给所选客户端，请只导入可信客户端。
 
-Claude Code / Codex 导入会保留其他配置；Codex 使用 TOML AST 定位编辑，保留其他部分的注释和格式。目标 `clash-party` 项会整体替换，旧的命令、环境变量、鉴权和禁用设置不会残留。文件导入会显示路径并要求本机确认，默认取消。配置损坏、结构不支持、文件链接、超过 8 MiB、权限不足及检测到的并发修改均会返回明确错误。写入使用同目录临时文件和原子发布，新文件及更新后的文件使用 `0600` 权限（Windows 使用系统 ACL）。
+Claude Code / Codex 导入会保留其他配置；Codex 使用 TOML AST 定位编辑，保留其他部分的注释和格式。目标 `mihomo-party` 项会整体替换，旧的命令、环境变量、鉴权和禁用设置不会残留。文件导入会显示路径并要求本机确认，默认取消。配置损坏、结构不支持、文件链接、超过 8 MiB、权限不足及检测到的并发修改均会返回明确错误。写入使用同目录临时文件和原子发布，新文件及更新后的文件使用 `0600` 权限（Windows 使用系统 ACL）。
 
 导入前请关闭 Codex / Claude Code，完成后重新启动；其他进程在最终检查与原子替换之间的写入仍无法完全排除。更换 MCP 端口或 Token 后需重新导入。导入的客户端须在同一台电脑上运行，远程或云端 Agent 无法通过自身的 `127.0.0.1` 访问此服务。
 

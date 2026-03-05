@@ -91,7 +91,7 @@ async function saveConfig(file: string, before: string | undefined, after: strin
   const parent = dirname(file)
   await mkdir(parent, { recursive: true, mode: 0o700 })
   const directory = await realpath(parent)
-  const temp = join(directory, `.clash-party-${randomBytes(16).toString('hex')}.tmp`)
+  const temp = join(directory, `.mihomo-party-${randomBytes(16).toString('hex')}.tmp`)
   try {
     const handle = await open(temp, 'wx', 0o600)
     try {
@@ -122,8 +122,8 @@ export async function importMcpAgent(agent: McpAgent): Promise<McpAgentImportRes
       if (agent === 'cursor' || agent === 'vscode') {
         const link =
           agent === 'cursor'
-            ? `cursor://anysphere.cursor-deeplink/mcp/install?name=clash-party&config=${encodeURIComponent(Buffer.from(JSON.stringify(connection)).toString('base64'))}`
-            : `vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name: 'clash-party', type: 'http', ...connection }))}`
+            ? `cursor://anysphere.cursor-deeplink/mcp/install?name=mihomo-party&config=${encodeURIComponent(Buffer.from(JSON.stringify(connection)).toString('base64'))}`
+            : `vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name: 'mihomo-party', type: 'http', ...connection }))}`
         try {
           await shell.openExternal(link)
         } catch {

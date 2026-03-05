@@ -25,14 +25,14 @@ export function updateClaudeConfig(source: string, connection: AgentConnection):
     }
     const result = applyEdits(
       source,
-      modify(source, ['mcpServers', 'clash-party'], { type: 'http', ...connection }, {})
+      modify(source, ['mcpServers', 'mihomo-party'], { type: 'http', ...connection }, {})
     )
     if (
       !isDeepStrictEqual(JSON.parse(result), {
         ...config,
         mcpServers: {
           ...(config.mcpServers as Record<string, unknown> | undefined),
-          'clash-party': { type: 'http', ...connection }
+          'mihomo-party': { type: 'http', ...connection }
         }
       })
     ) {
@@ -44,7 +44,7 @@ export function updateClaudeConfig(source: string, connection: AgentConnection):
   }
 }
 
-const serverPath = ['mcp_servers', 'clash-party']
+const serverPath = ['mcp_servers', 'mihomo-party']
 const keyParts = (key: AST.TOMLKey): string[] =>
   key.keys.map((part) => (part.type === 'TOMLBare' ? part.name : part.value))
 const isPrefix = (prefix: (string | number)[], path: (string | number)[]): boolean =>
@@ -108,7 +108,7 @@ export function updateCodexConfig(source: string, connection: AgentConnection): 
       result = result.slice(0, edit.start) + edit.text + result.slice(edit.end)
     }
     if (!inline) {
-      result += `\n[mcp_servers.clash-party]\nurl = ${JSON.stringify(connection.url)}\nhttp_headers = { Authorization = ${JSON.stringify(connection.headers.Authorization)} }\n`
+      result += `\n[mcp_servers.mihomo-party]\nurl = ${JSON.stringify(connection.url)}\nhttp_headers = { Authorization = ${JSON.stringify(connection.headers.Authorization)} }\n`
     }
     // Reject conflicting or unsupported layouts before touching the original file.
     const updated = getStaticTOMLValue(parseTOML(result))
@@ -117,7 +117,7 @@ export function updateCodexConfig(source: string, connection: AgentConnection): 
         ...config,
         mcp_servers: {
           ...(config.mcp_servers as Record<string, unknown> | undefined),
-          'clash-party': { url: connection.url, http_headers: connection.headers }
+          'mihomo-party': { url: connection.url, http_headers: connection.headers }
         }
       })
     ) {

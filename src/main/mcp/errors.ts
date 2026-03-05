@@ -11,7 +11,7 @@ export class McpToolError extends Error {
 
 export function toolFailure(error: unknown): CallToolResult {
   let code = 'BACKEND_ERROR'
-  let message = 'Clash Party could not complete the operation. Check the app and retry.'
+  let message = 'Mihomo Party could not complete the operation. Check the app and retry.'
   if (error instanceof McpToolError) {
     code = error.code
     message = error.message
@@ -31,7 +31,7 @@ export function toolFailure(error: unknown): CallToolResult {
       message = 'The app cannot access the required file or system resource.'
     } else if (backend.response?.status === 401 || backend.response?.status === 403) {
       code = 'UPSTREAM_AUTH_FAILED'
-      message = 'The saved upstream credentials were rejected. Update them in Clash Party.'
+      message = 'The saved upstream credentials were rejected. Update them in Mihomo Party.'
     } else if (
       typeof backend.message === 'string' &&
       /已被修改|已变化|已变更/.test(backend.message)
@@ -50,7 +50,7 @@ export function toolFailure(error: unknown): CallToolResult {
         'Applying the edit and restoring the previous configuration failed. Check the app/core before making another edit.'
     } else if (typeof backend.message === 'string' && /已恢复原配置/.test(backend.message)) {
       code = 'APPLY_FAILED_ROLLED_BACK'
-      message = 'Applying the edit failed. Clash Party restored the previous configuration.'
+      message = 'Applying the edit failed. Mihomo Party restored the previous configuration.'
     } else if (
       typeof backend.message === 'string' &&
       /名称已存在|名称与已有.*冲突/.test(backend.message)
