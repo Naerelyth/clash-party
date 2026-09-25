@@ -11,7 +11,6 @@ import { closeTrafficUsage } from './traffic/recorder'
 import { stopMonitor } from './resolve/trafficMonitor'
 import { appConfigPath, exePath } from './utils/dirs'
 import { parse } from './utils/yaml'
-import { saveMainWindowState } from './window'
 
 export function customRelaunch(): void {
   const script = `while kill -0 ${process.pid} 2>/dev/null; do
@@ -124,8 +123,6 @@ export function setupAppLifecycle(): void {
     if (cleanupPromise) return cleanupPromise
 
     cleanupPromise = (async () => {
-      saveMainWindowState() // 硬退出补一次落盘
-
       cleanupCoreWatcher()
       stopSSIDCheck()
 

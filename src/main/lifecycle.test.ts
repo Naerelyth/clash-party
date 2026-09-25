@@ -60,7 +60,6 @@ vi.mock('./utils/dirs', () => ({
   exePath: () => 'C:\\Clash Party\\Clash Party.exe',
   appConfigPath: () => h.configPath
 }))
-vi.mock('./window', () => ({ saveMainWindowState: vi.fn() }))
 
 const originalPlatform = process.platform
 
