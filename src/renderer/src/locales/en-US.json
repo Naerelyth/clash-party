@@ -206,7 +206,7 @@
   "settings.webui.updateFailed": "Panel update failed",
   "settings.webui.invalidController": "Invalid external controller address",
   "mihomo.userAgent": "Subscription User Agent",
-  "mihomo.userAgentPlaceholder": "Default: mihomo.party/v{{version}} (clash.meta)",
+  "mihomo.userAgentPlaceholder": "Default: clash.party/v{{version}} (clash.meta)",
   "mihomo.delayTest.url": "Delay Test URL",
   "mihomo.delayTest.urlPlaceholder": "Default: https://www.gstatic.com/generate_204",
   "mihomo.delayTest.concurrency": "Delay Test Concurrency",

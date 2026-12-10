@@ -1,5 +1,5 @@
 appId: party.mihomo.app
-productName: Clash Party
+productName: clash-party
 directories:
   buildResources: build
 files:
@@ -74,7 +74,8 @@ linux:
   files:
     - 'package.json'
     - '!node_modules/file-icon{,/**}'
-  executableName: mihomo-party
+  executableName: clash-party
+  syncDesktopName: true
   icon: build/icon.png
   extraFiles:
     - from: './build/icon.png'
@@ -88,8 +89,8 @@ linux:
       Comment: A GUI client based on Mihomo
       MimeType: 'x-scheme-handler/clash;x-scheme-handler/mihomo'
       Keywords: proxy;clash;mihomo;vpn;
-      StartupWMClass: mihomo-party
-      Icon: mihomo-party
+      StartupWMClass: clash-party
+      Icon: clash-party
   target:
     - deb
     - rpm

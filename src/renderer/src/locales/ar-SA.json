@@ -202,7 +202,7 @@
   "settings.webui.updateFailed": "فشل تحديث اللوحة",
   "settings.webui.invalidController": "عنوان المتحكّم الخارجي غير صالح",
   "mihomo.userAgent": "User Agent للاشتراكات",
-  "mihomo.userAgentPlaceholder": "الافتراضي: mihomo.party/v{{version}} (clash.meta)",
+  "mihomo.userAgentPlaceholder": "الافتراضي: clash.party/v{{version}} (clash.meta)",
   "mihomo.delayTest.url": "رابط اختبار التأخير",
   "mihomo.delayTest.urlPlaceholder": "الافتراضي: https://www.gstatic.com/generate_204",
   "mihomo.delayTest.concurrency": "عدد اختبارات التأخير المتزامنة",

@@ -650,7 +650,7 @@ export async function createProfile(item: Partial<IProfileItem>): Promise<IProfi
     const baseOptions: Omit<FetchOptions, 'useProxy' | 'timeout'> = {
       url: profileUrl,
       mixedPort,
-      userAgent: item.userAgent || userAgent || `mihomo.party/v${app.getVersion()} (clash.meta)`,
+      userAgent: item.userAgent || userAgent || `clash.party/v${app.getVersion()} (clash.meta)`,
       ageSecretKey: newItem.ageSecretKey,
       authToken: item.authToken,
       substore: newItem.substore || false,
@@ -748,7 +748,7 @@ export async function getProfileImportInfo(
     // Fall back to a direct request when the controlled config is unavailable.
   }
   const headers: Record<string, string> = {
-    'User-Agent': item.userAgent || userAgent || `mihomo.party/v${app.getVersion()} (clash.meta)`,
+    'User-Agent': item.userAgent || userAgent || `clash.party/v${app.getVersion()} (clash.meta)`,
     'Accept-Encoding': 'identity'
   }
   if (item.authToken) headers.Authorization = item.authToken
@@ -858,7 +858,7 @@ export async function validateProfileCandidate(
   content: string,
   opts: CheckProfileOptions & { globalOverrideIds?: string[] } = {}
 ): Promise<void> {
-  const candidateDir = await mkdtemp(join(tmpdir(), 'mihomo-party-profile-'))
+  const candidateDir = await mkdtemp(join(tmpdir(), 'clash-party-profile-'))
   const candidatePath = join(candidateDir, 'config.yaml')
 
   try {

@@ -90,7 +90,7 @@ function writeLocalProfileYaml(
 }
 
 beforeEach(async () => {
-  testDir = mkdtempSync(path.join(tmpdir(), 'mihomo-party-source-cleanup-'))
+  testDir = mkdtempSync(path.join(tmpdir(), 'clash-party-source-cleanup-'))
   mkdirSync(path.join(testDir, 'profiles'), { recursive: true })
   writeFileSync(
     path.join(testDir, 'profile.yaml'),

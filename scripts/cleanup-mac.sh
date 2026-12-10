@@ -19,8 +19,8 @@ sudo rm -f /Library/LaunchDaemons/party.mihomo.helper.plist
 sudo rm -f /Library/PrivilegedHelperTools/party.mihomo.helper
 sudo rm -rf "/Applications/Clash Party.app"
 sudo rm -rf "/Applications/Clash\\ Party.app"
-sudo rm -rf ~/Library/Application\ Support/mihomo-party
-sudo rm -rf ~/Library/Caches/mihomo-party
+sudo rm -rf ~/Library/Application\ Support/clash-party
+sudo rm -rf ~/Library/Caches/clash-party
 sudo rm -f ~/Library/Preferences/party.mihomo.app.helper.plist
 sudo rm -f ~/Library/Preferences/party.mihomo.app.plist
 
