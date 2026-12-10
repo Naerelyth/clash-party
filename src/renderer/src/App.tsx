@@ -264,8 +264,8 @@ const App: React.FC = () => {
               <div
                 className={`flex justify-between p-2 ${!useWindowFrame && platform === 'darwin' ? 'ml-15' : ''}`}
               >
-                <div className="flex ml-1">
-                  <MihomoIcon className="h-8 leading-8 text-lg mx-px" />
+                <div className="flex ml-1 gap-0.5">
+                  <MihomoIcon className="h-7 leading-8 text-lg mx-px" />
                   <h3 className="text-lg font-bold leading-8">Clash Party</h3>
                 </div>
                 <UpdaterButton />
