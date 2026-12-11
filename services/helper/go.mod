@@ -1,3 +1,3 @@
-module party.mihomo/helper
+module party.clash/helper
 
 go 1.23
