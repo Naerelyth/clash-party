@@ -1,0 +1,230 @@
+//go:build linux
+
+package main
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestProtocolValidationAndDecodeJSON(t *testing.T) {
+	validSession := "0123456789abcdef0123456789abcdef"
+	if !isValidSessionID(validSession) {
+		t.Fatalf("expected valid session ID")
+	}
+	for _, bad := range []string{"", "short", strings.ToUpper(validSession), "0123456789abcdef0123456789abcdeg"} {
+		if isValidSessionID(bad) {
+			t.Fatalf("expected %q to be invalid session ID", bad)
+		}
+	}
+
+	if !isAllowedBundledCore("mihomo") || !isAllowedBundledCore("mihomo-alpha") || !isAllowedBundledCore("mihomo-smart") {
+		t.Fatalf("expected bundled cores to be allowed")
+	}
+	if isAllowedBundledCore("mihomo-specific") || isAllowedBundledCore("../mihomo") {
+		t.Fatalf("expected user/untrusted cores to be rejected")
+	}
+
+	// Unknown fields must be rejected (anti-injection for args/binPath/-post-up)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(`{"sessionId":"0123456789abcdef0123456789abcdef","coreName":"mihomo","workDir":"/tmp","clientPid":1,"args":["-post-up","id"]}`))
+	req.Header.Set("Content-Type", "application/json")
+	var dst startRequest
+	if httpErr := decodeJSONRequest(rec, req, &dst); httpErr == nil || httpErr.Code != "invalid_request" {
+		t.Fatalf("expected unknown field rejection, got %v", httpErr)
+	}
+
+	// Trailing data must be rejected
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/stop", strings.NewReader(`{"sessionId":"0123456789abcdef0123456789abcdef"}{"extra":1}`))
+	req.Header.Set("Content-Type", "application/json")
+	var stopDst stopRequest
+	if httpErr := decodeJSONRequest(rec, req, &stopDst); httpErr == nil || httpErr.Code != "invalid_request" {
+		t.Fatalf("expected trailing data rejection, got %v", httpErr)
+	}
+
+	// Body > 16 KiB must be rejected
+	rec = httptest.NewRecorder()
+	huge := `{"sessionId":"` + strings.Repeat("a", maxJSONBodySize+64) + `"}`
+	req = httptest.NewRequest(http.MethodPost, "/stop", bytes.NewBufferString(huge))
+	req.Header.Set("Content-Type", "application/json")
+	if httpErr := decodeJSONRequest(rec, req, &stopDst); httpErr == nil || httpErr.Status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 request_too_large, got %v", httpErr)
+	}
+}
+
+func TestVerifyTrustedBinaryAndResolveBundledCore(t *testing.T) {
+	uid := uint32(os.Getuid())
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	helperDir := filepath.Join(root, "opt", "clash-party", "resources", "helper")
+	sidecarDir := filepath.Join(root, "opt", "clash-party", "resources", "sidecar")
+	for _, dir := range []string{
+		filepath.Join(root, "opt"),
+		filepath.Join(root, "opt", "clash-party"),
+		filepath.Join(root, "opt", "clash-party", "resources"),
+		helperDir,
+		sidecarDir,
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	helperExe := filepath.Join(helperDir, "clash-party-helper")
+	coreExe := filepath.Join(sidecarDir, "mihomo-smart")
+	for _, bin := range []string{helperExe, coreExe} {
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	resolved, httpErr := resolveBundledCorePath(helperExe, "mihomo-smart", root, uid)
+	if httpErr != nil || resolved != coreExe {
+		t.Fatalf("expected valid bundled core %q, got %q err=%v", coreExe, resolved, httpErr)
+	}
+
+	if _, httpErr := resolveBundledCorePath(helperExe, "mihomo-specific", root, uid); httpErr == nil || httpErr.Code != "unsupported_core" {
+		t.Fatalf("expected mihomo-specific rejection, got %v", httpErr)
+	}
+
+	// Group-writable binary must be rejected
+	if err := os.Chmod(coreExe, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if _, httpErr := resolveBundledCorePath(helperExe, "mihomo-smart", root, uid); httpErr == nil {
+		t.Fatalf("expected group-writable binary rejection")
+	}
+
+	// Setuid binary must be rejected
+	if err := os.Chmod(coreExe, 0o755|os.ModeSetuid); err != nil {
+		t.Fatal(err)
+	}
+	if _, httpErr := resolveBundledCorePath(helperExe, "mihomo-smart", root, uid); httpErr == nil {
+		t.Fatalf("expected setuid binary rejection")
+	}
+	if err := os.Chmod(coreExe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlinked core binary must be rejected
+	symlinkCore := filepath.Join(sidecarDir, "mihomo")
+	if err := os.Symlink(coreExe, symlinkCore); err != nil {
+		t.Fatal(err)
+	}
+	if _, httpErr := resolveBundledCorePath(helperExe, "mihomo", root, uid); httpErr == nil {
+		t.Fatalf("expected symlinked core binary rejection")
+	}
+
+	// Group-writable ancestor directory must be rejected
+	if err := os.Chmod(sidecarDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if _, httpErr := resolveBundledCorePath(helperExe, "mihomo-smart", root, uid); httpErr == nil {
+		t.Fatalf("expected group-writable ancestor directory rejection")
+	}
+}
+
+func TestVerifyOwnerDirectoryAndControllerSocketDir(t *testing.T) {
+	uid := uint32(os.Getuid())
+	gid := uint32(os.Getgid())
+	base := t.TempDir()
+
+	realWork := filepath.Join(base, "real-work")
+	if err := os.Mkdir(realWork, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkWork := filepath.Join(base, "link-work")
+	if err := os.Symlink(realWork, linkWork); err != nil {
+		t.Fatal(err)
+	}
+
+	gotWork, err := verifyOwnerDirectory(linkWork, uid)
+	if err != nil || gotWork != realWork {
+		t.Fatalf("expected resolved owner workDir %q, got %q err=%v", realWork, gotWork, err)
+	}
+	if _, err := verifyOwnerDirectory(realWork, uid+99999); err == nil {
+		t.Fatalf("expected wrong-owner workDir rejection")
+	}
+
+	runDir := filepath.Join(base, "run")
+	if err := os.Mkdir(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionID := "abcdef0123456789abcdef0123456789"
+	sockPath, err := ensureControllerSocketPath(runDir, uid, gid, sessionID)
+	if err != nil {
+		t.Fatalf("ensureControllerSocketPath failed: %v", err)
+	}
+
+	subDir := filepath.Dir(sockPath)
+	info, err := os.Lstat(subDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("expected 0700 controller directory, got %04o", info.Mode().Perm())
+	}
+
+	// Write target socket placeholder + sibling file; unlinkControllerSocket must only remove target
+	sibling := filepath.Join(subDir, "keep.txt")
+	if err := os.WriteFile(sockPath, []byte("s"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sibling, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := unlinkControllerSocket(runDir, uid, sessionID); err != nil {
+		t.Fatalf("unlinkControllerSocket failed: %v", err)
+	}
+	if _, err := os.Lstat(sockPath); !os.IsNotExist(err) {
+		t.Fatalf("expected socket file removed, got err=%v", err)
+	}
+	if _, err := os.Lstat(sibling); err != nil {
+		t.Fatalf("expected sibling file untouched, got err=%v", err)
+	}
+
+	// Symlinked core-<uid> directory must be rejected by O_NOFOLLOW
+	badRunDir := filepath.Join(base, "bad-run")
+	if err := os.Mkdir(badRunDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realWork, filepath.Join(badRunDir, filepath.Base(subDir))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensureControllerSocketPath(badRunDir, uid, gid, sessionID); err == nil {
+		t.Fatalf("expected O_NOFOLLOW rejection on symlinked core-<uid> dir")
+	}
+}
+
+func TestLookupUserAccountAndPasswdParsing(t *testing.T) {
+	acc, err := parsePasswdEntry("alice:x:1001:1002:Alice:/home/alice:/bin/bash\n", 1001)
+	if err != nil {
+		t.Fatalf("parsePasswdEntry failed: %v", err)
+	}
+	if acc.UID != 1001 || acc.GID != 1002 || acc.Username != "alice" || acc.HomeDir != "/home/alice" {
+		t.Fatalf("unexpected parsed account: %+v", acc)
+	}
+
+	selfAcc, err := lookupUserAccount(uint32(os.Getuid()))
+	if err != nil {
+		t.Fatalf("lookupUserAccount(self) failed: %v", err)
+	}
+	if selfAcc.UID != uint32(os.Getuid()) {
+		t.Fatalf("expected uid %d, got %+v", os.Getuid(), selfAcc)
+	}
+}

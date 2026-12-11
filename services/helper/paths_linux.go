@@ -1,0 +1,313 @@
+//go:build linux
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+type userAccount struct {
+	UID      uint32
+	GID      uint32
+	Username string
+	HomeDir  string
+}
+
+func verifyTrustedBinary(targetPath, trustedRoot string, expectedUID uint32) (string, error) {
+	if !filepath.IsAbs(targetPath) {
+		return "", fmt.Errorf("binary path %q must be absolute", targetPath)
+	}
+	cleanTarget := filepath.Clean(targetPath)
+	if cleanTarget != targetPath {
+		return "", fmt.Errorf("binary path %q must be canonical", targetPath)
+	}
+
+	cleanRoot := filepath.Clean(trustedRoot)
+	if !filepath.IsAbs(cleanRoot) {
+		return "", fmt.Errorf("trusted root %q must be absolute", trustedRoot)
+	}
+	rel, err := filepath.Rel(cleanRoot, cleanTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("binary path %q is outside trusted root %q", cleanTarget, cleanRoot)
+	}
+
+	if err := verifyTrustedDir(cleanRoot, expectedUID); err != nil {
+		return "", err
+	}
+
+	parts := strings.Split(filepath.Dir(rel), string(filepath.Separator))
+	current := cleanRoot
+	for _, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		if err := verifyTrustedDir(current, expectedUID); err != nil {
+			return "", err
+		}
+	}
+
+	info, st, err := lstatSys(cleanTarget)
+	if err != nil {
+		return "", fmt.Errorf("lstat %q: %w", cleanTarget, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("binary %q must be a regular file (not symlink or special file)", cleanTarget)
+	}
+	if st.Uid != expectedUID {
+		return "", fmt.Errorf("binary %q owned by uid %d, want %d", cleanTarget, st.Uid, expectedUID)
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return "", fmt.Errorf("binary %q has group/other write permissions (%04o)", cleanTarget, info.Mode().Perm())
+	}
+	if info.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
+		return "", fmt.Errorf("binary %q must not carry setuid or setgid bits", cleanTarget)
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		return "", fmt.Errorf("binary %q is not executable", cleanTarget)
+	}
+	return cleanTarget, nil
+}
+
+func verifyTrustedDir(dirPath string, expectedUID uint32) error {
+	info, st, err := lstatSys(dirPath)
+	if err != nil {
+		return fmt.Errorf("lstat directory %q: %w", dirPath, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("ancestor %q must be a real directory", dirPath)
+	}
+	if st.Uid != expectedUID {
+		return fmt.Errorf("directory %q owned by uid %d, want %d", dirPath, st.Uid, expectedUID)
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("directory %q is group/other writable (%04o)", dirPath, info.Mode().Perm())
+	}
+	return nil
+}
+
+func resolveBundledCorePath(helperExePath, coreName, trustedRoot string, expectedUID uint32) (string, *httpError) {
+	if !isAllowedBundledCore(coreName) {
+		return "", newHTTPError(400, "unsupported_core", fmt.Sprintf("core %q is not an allowed bundled core", coreName))
+	}
+	verifiedHelper, err := verifyTrustedBinary(helperExePath, trustedRoot, expectedUID)
+	if err != nil {
+		return "", newHTTPError(500, "core_verification_failed", fmt.Sprintf("helper binary verification failed: %v", err))
+	}
+	resourcesDir := filepath.Dir(filepath.Dir(verifiedHelper))
+	candidate := filepath.Join(resourcesDir, "sidecar", coreName)
+	verifiedCore, err := verifyTrustedBinary(candidate, trustedRoot, expectedUID)
+	if err != nil {
+		return "", newHTTPError(400, "core_verification_failed", err.Error())
+	}
+	return verifiedCore, nil
+}
+
+func verifyOwnerDirectory(dirPath string, ownerUID uint32) (string, error) {
+	if !filepath.IsAbs(dirPath) {
+		return "", fmt.Errorf("directory %q must be an absolute path", dirPath)
+	}
+	realPath, err := filepath.EvalSymlinks(filepath.Clean(dirPath))
+	if err != nil {
+		return "", fmt.Errorf("resolve directory %q: %w", dirPath, err)
+	}
+	info, err := os.Stat(realPath)
+	if err != nil {
+		return "", fmt.Errorf("stat directory %q: %w", realPath, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("path %q is not a directory", realPath)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != ownerUID {
+		gotUID := uint32(0)
+		if ok {
+			gotUID = st.Uid
+		}
+		return "", fmt.Errorf("directory %q owned by uid %d, want %d", realPath, gotUID, ownerUID)
+	}
+	return realPath, nil
+}
+
+func ensureControllerSocketPath(runBaseDir string, ownerUID, ownerGID uint32, sessionID string) (string, error) {
+	if !isValidSessionID(sessionID) {
+		return "", fmt.Errorf("invalid sessionId %q", sessionID)
+	}
+	baseFD, err := syscall.Open(runBaseDir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return "", fmt.Errorf("open runtime base dir %q: %w", runBaseDir, err)
+	}
+	defer syscall.Close(baseFD)
+
+	subDirName := fmt.Sprintf("core-%d", ownerUID)
+	if err := syscall.Mkdirat(baseFD, subDirName, 0o700); err != nil && !errors.Is(err, syscall.EEXIST) {
+		return "", fmt.Errorf("mkdirat %s: %w", subDirName, err)
+	}
+
+	subFD, err := syscall.Openat(baseFD, subDirName, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return "", fmt.Errorf("openat %s: %w", subDirName, err)
+	}
+	defer syscall.Close(subFD)
+
+	var st syscall.Stat_t
+	if err := syscall.Fstat(subFD, &st); err != nil {
+		return "", fmt.Errorf("fstat %s: %w", subDirName, err)
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+		return "", fmt.Errorf("%s is not a directory", subDirName)
+	}
+
+	if os.Geteuid() == 0 {
+		if st.Uid != 0 && st.Uid != ownerUID {
+			return "", fmt.Errorf("%s is owned by unexpected uid %d", subDirName, st.Uid)
+		}
+		if st.Uid != ownerUID || st.Gid != ownerGID {
+			if err := syscall.Fchown(subFD, int(ownerUID), int(ownerGID)); err != nil {
+				return "", fmt.Errorf("fchown %s: %w", subDirName, err)
+			}
+		}
+	} else if st.Uid != ownerUID {
+		return "", fmt.Errorf("%s owned by uid %d, want %d", subDirName, st.Uid, ownerUID)
+	}
+
+	if st.Mode&0o777 != 0o700 {
+		if err := syscall.Fchmod(subFD, 0o700); err != nil {
+			return "", fmt.Errorf("fchmod %s: %w", subDirName, err)
+		}
+	}
+
+	sockName := fmt.Sprintf("mihomo-%s.sock", sessionID)
+	if err := syscall.Unlinkat(subFD, sockName); err != nil && !errors.Is(err, syscall.ENOENT) {
+		return "", fmt.Errorf("unlink stale socket %s: %w", sockName, err)
+	}
+	return filepath.Join(runBaseDir, subDirName, sockName), nil
+}
+
+func unlinkControllerSocket(runBaseDir string, ownerUID uint32, sessionID string) error {
+	if !isValidSessionID(sessionID) {
+		return fmt.Errorf("invalid sessionId %q", sessionID)
+	}
+	baseFD, err := syscall.Open(runBaseDir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ENOENT) {
+			return nil
+		}
+		return fmt.Errorf("open runtime base dir %q: %w", runBaseDir, err)
+	}
+	defer syscall.Close(baseFD)
+
+	subDirName := fmt.Sprintf("core-%d", ownerUID)
+	subFD, err := syscall.Openat(baseFD, subDirName, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ENOENT) {
+			return nil
+		}
+		return fmt.Errorf("openat %s: %w", subDirName, err)
+	}
+	defer syscall.Close(subFD)
+
+	var st syscall.Stat_t
+	if err := syscall.Fstat(subFD, &st); err != nil {
+		return fmt.Errorf("fstat %s: %w", subDirName, err)
+	}
+	if st.Uid != ownerUID {
+		return fmt.Errorf("%s owned by uid %d, want %d", subDirName, st.Uid, ownerUID)
+	}
+
+	sockName := fmt.Sprintf("mihomo-%s.sock", sessionID)
+	if err := syscall.Unlinkat(subFD, sockName); err != nil && !errors.Is(err, syscall.ENOENT) {
+		return fmt.Errorf("unlinkat %s: %w", sockName, err)
+	}
+	return nil
+}
+
+func lookupUserAccount(uid uint32) (userAccount, error) {
+	uidStr := strconv.FormatUint(uint64(uid), 10)
+	if u, err := user.LookupId(uidStr); err == nil {
+		gid, parseErr := strconv.ParseUint(u.Gid, 10, 32)
+		if parseErr == nil {
+			return userAccount{
+				UID:      uid,
+				GID:      uint32(gid),
+				Username: u.Username,
+				HomeDir:  u.HomeDir,
+			}, nil
+		}
+	}
+
+	if out, err := exec.Command("getent", "passwd", uidStr).Output(); err == nil {
+		if acc, parseErr := parsePasswdEntry(strings.TrimSpace(string(out)), uid); parseErr == nil {
+			return acc, nil
+		}
+	}
+
+	gidOut, err := exec.Command("id", "-g", uidStr).Output()
+	if err != nil {
+		return userAccount{}, fmt.Errorf("lookup user uid %d failed: %w", uid, err)
+	}
+	gid, err := strconv.ParseUint(strings.TrimSpace(string(gidOut)), 10, 32)
+	if err != nil {
+		return userAccount{}, fmt.Errorf("parse gid for uid %d: %w", uid, err)
+	}
+	username := uidStr
+	if nameOut, nameErr := exec.Command("id", "-un", uidStr).Output(); nameErr == nil {
+		if trimmed := strings.TrimSpace(string(nameOut)); trimmed != "" {
+			username = trimmed
+		}
+	}
+	return userAccount{
+		UID:      uid,
+		GID:      uint32(gid),
+		Username: username,
+		HomeDir:  "/tmp",
+	}, nil
+}
+
+func parsePasswdEntry(line string, expectedUID uint32) (userAccount, error) {
+	if idx := strings.IndexByte(line, '\n'); idx >= 0 {
+		line = line[:idx]
+	}
+	fields := strings.Split(line, ":")
+	if len(fields) < 7 {
+		return userAccount{}, fmt.Errorf("malformed passwd entry")
+	}
+	uid, err := strconv.ParseUint(fields[2], 10, 32)
+	if err != nil || uint32(uid) != expectedUID {
+		return userAccount{}, fmt.Errorf("passwd uid mismatch")
+	}
+	gid, err := strconv.ParseUint(fields[3], 10, 32)
+	if err != nil {
+		return userAccount{}, fmt.Errorf("invalid passwd gid: %w", err)
+	}
+	home := fields[5]
+	if home == "" {
+		home = "/tmp"
+	}
+	return userAccount{
+		UID:      expectedUID,
+		GID:      uint32(gid),
+		Username: fields[0],
+		HomeDir:  home,
+	}, nil
+}
+
+func lstatSys(p string) (os.FileInfo, *syscall.Stat_t, error) {
+	info, err := os.Lstat(p)
+	if err != nil {
+		return nil, nil, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil, nil, fmt.Errorf("missing stat_t for %q", p)
+	}
+	return info, st, nil
+}
