@@ -45,6 +45,9 @@ export function setSudoPasswordPromptHandler(handler: SudoPasswordPromptHandler 
 }
 
 export function submitSudoPassword(requestId: string, password: string | null): boolean {
+  if (typeof requestId !== 'string' || (password !== null && typeof password !== 'string')) {
+    return false
+  }
   const resolve = pendingSudoPrompts.get(requestId)
   if (!resolve) return false
   pendingSudoPrompts.delete(requestId)

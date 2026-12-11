@@ -526,7 +526,7 @@
   "tun.excludeAddress.invalid": "Введите корректную CIDR-сеть, например 172.20.0.0/16",
   "tun.excludeAddress.notSaved": "Список исключений не сохраняется, пока содержит некорректные сети — исправьте или удалите их.",
   "tun.notifications.coreAuthSuccess": "Авторизация ядра успешна",
-  "tun.notifications.serviceUninstallSuccess": "Вспомогательная служба TUN удалена",
+  "tun.notifications.serviceUninstallSuccess": "Служба TUN удалена",
   "tun.notifications.firewallResetSuccess": "Брандмауэр успешно сброшен",
   "tun.error.tunPermissionDenied": "Ошибка запуска TUN, попробуйте вручную предоставить разрешения ядру",
   "tun.error.tunStartFailed": "Не удалось запустить интерфейс TUN, он был отключён",

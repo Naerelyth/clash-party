@@ -138,6 +138,7 @@ let activeLeaseUnsubscribe: (() => void) | null = null
 let activeDirectLeaseHasLinuxCaps = false
 let activeOutputSession: CoreOutputSession | null = null
 let isRestarting = false
+let isUninstallingService = false
 let coreOperationPhase: 'initializing' | 'ready' | 'blocked' | 'shutting-down' = 'ready'
 let coreOperationTail: Promise<void> = Promise.resolve()
 let pendingRestart: Promise<void> | null = null
@@ -950,8 +951,8 @@ function setupCoreListeners(
         return
       }
 
-      if (isRestarting) {
-        managerLogger.info('Core closed during restart, skipping auto-restart')
+      if (isRestarting || isUninstallingService) {
+        managerLogger.info('Core closed during restart or service uninstall, skipping auto-restart')
         rejectStartup(new Error('Core startup was interrupted by restart'))
         return
       }
@@ -1661,13 +1662,17 @@ export async function uninstallTunService(): Promise<void> {
   const usingService = mode === 'service' || activeLease?.owner === 'helper'
   const wasRunning = hasCoreProcess()
 
-  if (usingService && tun?.enable) {
-    await patchControledMihomoConfig({ tun: { enable: false } })
-    mainWindow?.webContents.send('controledMihomoConfigUpdated')
-    ipcMain.emit('updateTrayMenu')
+  isUninstallingService = true
+  try {
+    await uninstallLinuxTunService()
+    if (usingService && tun?.enable) {
+      await patchControledMihomoConfig({ tun: { enable: false } }, { skipHotPatch: true })
+      mainWindow?.webContents.send('controledMihomoConfigUpdated')
+      ipcMain.emit('updateTrayMenu')
+    }
+  } finally {
+    isUninstallingService = false
   }
-
-  await uninstallLinuxTunService()
 
   if (pendingRestart) {
     await pendingRestart

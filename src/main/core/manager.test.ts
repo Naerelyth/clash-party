@@ -925,7 +925,7 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
     await stopCore()
   })
 
-  it('disables TUN, uninstalls the Linux helper service, and restarts onto DirectCoreLauncher', async () => {
+  it('preserves TUN when service uninstall is cancelled, and disables TUN + restarts onto DirectCoreLauncher after uninstall succeeds', async () => {
     h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'info', tun: { enable: true } })
     h.resolveLinuxTunMode.mockResolvedValue({ mode: 'service' })
     h.helperClient.isReady.mockResolvedValue(true)
@@ -935,6 +935,7 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
       ts: number
       type: 'stdout' | 'stderr' | 'exit'
       line?: string
+      code?: number | null
     }) => void
     h.helperClient.start.mockImplementation(async ({ sessionId }) => ({
       sessionId,
@@ -964,12 +965,19 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
     const startPromises = await readyPromise
     await startPromises[0]
 
-    // Simulate helper service removal during uninstall (socket removed -> ENOENT on stop, helper no longer ready)
+    // 1. User cancels authentication -> TUN stays enabled and core keeps running via Helper
+    h.uninstallLinuxTunService.mockRejectedValueOnce(new Error('Authentication cancelled'))
+    await expect(uninstallTunService()).rejects.toThrow('Authentication cancelled')
+    expect(h.patchControledMihomoConfig).not.toHaveBeenCalled()
+    expect(coreProcs).toHaveLength(0)
+
+    // 2. User approves uninstall -> systemctl stops helper (emitting exit mid-uninstall), TUN disabled after auth, 1 clean restart onto DirectCoreLauncher
     h.uninstallLinuxTunService.mockImplementation(async () => {
       h.helperClient.isReady.mockResolvedValue(false)
+      emitHelperEvent({ seq: 3, ts: Date.now(), type: 'exit', code: 0 })
+    })
+    h.patchControledMihomoConfig.mockImplementation(async () => {
       h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'info', tun: { enable: false } })
-      const enoent = Object.assign(new Error('connect ENOENT'), { code: 'ENOENT' })
-      h.helperClient.stop.mockRejectedValueOnce(enoent)
     })
 
     const uninstallPromise = uninstallTunService()
@@ -977,8 +985,11 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
     emitApiReady(coreProcs[0])
     await uninstallPromise
 
-    expect(h.patchControledMihomoConfig).toHaveBeenCalledWith({ tun: { enable: false } })
-    expect(h.uninstallLinuxTunService).toHaveBeenCalledTimes(1)
+    expect(h.patchControledMihomoConfig).toHaveBeenCalledWith(
+      { tun: { enable: false } },
+      { skipHotPatch: true }
+    )
+    expect(h.uninstallLinuxTunService).toHaveBeenCalledTimes(2)
     expect(coreProcs).toHaveLength(1)
     await stopCore()
   })

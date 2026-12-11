@@ -212,6 +212,7 @@ const Tun: React.FC = () => {
                     size="sm"
                     variant="flat"
                     color="danger"
+                    isDisabled={authorizing || uninstalling}
                     isLoading={uninstalling}
                     onPress={async () => {
                       setUninstalling(true)
@@ -234,7 +235,11 @@ const Tun: React.FC = () => {
                 <Button
                   size="sm"
                   color="primary"
-                  isDisabled={platform === 'linux' && elevationStatus?.mode === 'unsupported'}
+                  isDisabled={
+                    authorizing ||
+                    uninstalling ||
+                    (platform === 'linux' && elevationStatus?.mode === 'unsupported')
+                  }
                   isLoading={authorizing}
                   onPress={async () => {
                     setAuthorizing(true)
