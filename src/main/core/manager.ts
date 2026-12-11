@@ -184,7 +184,7 @@ export async function needsCoreRestartForTun(): Promise<boolean> {
   if (process.platform !== 'linux' || !hasCoreProcess()) return false
   const { core = 'mihomo' } = await getAppConfig()
   const corePath = mihomoCorePath(core)
-  const { mode } = await resolveLinuxTunMode(core, corePath)
+  const mode = await resolveLinuxTunMode(core, corePath)
   if (mode === 'service') {
     return activeLease?.owner !== 'helper' && (await defaultHelperClient.isReady(linuxHelperPath()))
   }
@@ -199,8 +199,7 @@ export async function needsCoreRestartForTun(): Promise<boolean> {
 
 async function shouldUseLinuxHelper(core: string, corePath: string): Promise<boolean> {
   if (process.platform !== 'linux' || !isBundledHelperCore(core)) return false
-  const { mode } = await resolveLinuxTunMode(core, corePath)
-  if (mode !== 'service') return false
+  if ((await resolveLinuxTunMode(core, corePath)) !== 'service') return false
   return defaultHelperClient.isReady(linuxHelperPath())
 }
 
@@ -1658,7 +1657,7 @@ export async function uninstallTunService(): Promise<void> {
     getAppConfig(),
     getControledMihomoConfig()
   ])
-  const { mode } = await resolveLinuxTunMode(core, mihomoCorePath(core))
+  const mode = await resolveLinuxTunMode(core, mihomoCorePath(core))
   const usingService = mode === 'service' || activeLease?.owner === 'helper'
   const wasRunning = hasCoreProcess()
 

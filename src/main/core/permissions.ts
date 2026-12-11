@@ -121,32 +121,23 @@ export interface TunElevationStatus {
   mode: 'service' | 'capability' | 'setuid' | 'admin' | 'unsupported'
   authorized: boolean
   serviceInstalled?: boolean
-  reason?: string
 }
 
-export async function resolveLinuxTunMode(
-  core: string,
-  corePath: string
-): Promise<{ mode: LinuxTunMode; reason?: string }> {
-  if (isBundledHelperCore(core)) {
-    if (process.env.APPIMAGE) {
-      return { mode: 'unsupported', reason: 'appimage' }
-    }
-    if (existsSync('/run/systemd/system')) {
-      const [helperSecure, coreSecure] = await Promise.all([
-        isRootOwnedSecureBinary(linuxHelperPath()),
-        isRootOwnedSecureBinary(corePath)
-      ])
-      if (helperSecure && coreSecure) {
-        return { mode: 'service' }
-      }
+export async function resolveLinuxTunMode(core: string, corePath: string): Promise<LinuxTunMode> {
+  if (isBundledHelperCore(core) && existsSync('/run/systemd/system')) {
+    const [helperSecure, coreSecure] = await Promise.all([
+      isRootOwnedSecureBinary(linuxHelperPath()),
+      isRootOwnedSecureBinary(corePath)
+    ])
+    if (helperSecure && coreSecure) {
+      return 'service'
     }
   }
 
   if (await isPathOnNosuidMount(corePath)) {
-    return { mode: 'unsupported', reason: 'nosuid' }
+    return 'unsupported'
   }
-  return { mode: 'capability' }
+  return 'capability'
 }
 
 export async function checkMihomoCorePermissions(): Promise<boolean> {
@@ -163,7 +154,7 @@ export async function checkMihomoCorePermissions(): Promise<boolean> {
     }
 
     if (process.platform === 'linux') {
-      const { mode } = await resolveLinuxTunMode(core, corePath)
+      const mode = await resolveLinuxTunMode(core, corePath)
       if (mode === 'service') {
         return await defaultHelperClient.isReady(linuxHelperPath())
       }
@@ -354,13 +345,9 @@ export async function grantTunPermissions(): Promise<void> {
   }
 
   if (process.platform === 'linux') {
-    const { mode, reason } = await resolveLinuxTunMode(core, corePath)
+    const mode = await resolveLinuxTunMode(core, corePath)
     if (mode === 'unsupported') {
-      const key =
-        reason === 'appimage'
-          ? 'tun.error.linuxAppImageUnsupported'
-          : 'tun.error.linuxNosuidUnsupported'
-      throw new Error(i18next.t(key))
+      throw new Error(i18next.t('tun.error.linuxNosuidUnsupported'))
     }
 
     if (mode === 'service') {
@@ -410,7 +397,7 @@ export async function getTunElevationStatus(): Promise<TunElevationStatus> {
 
   if (process.platform === 'linux') {
     const helperPath = linuxHelperPath()
-    const { mode, reason } = await resolveLinuxTunMode(core, corePath)
+    const mode = await resolveLinuxTunMode(core, corePath)
     if (mode === 'service') {
       const helperReady = await defaultHelperClient.isReady(helperPath)
       return {
@@ -443,8 +430,7 @@ export async function getTunElevationStatus(): Promise<TunElevationStatus> {
       core,
       mode: 'unsupported',
       authorized: false,
-      serviceInstalled,
-      reason
+      serviceInstalled
     }
   }
 

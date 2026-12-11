@@ -84,7 +84,6 @@ function setPlatform(platform: NodeJS.Platform): void {
 
 beforeEach(() => {
   vi.resetModules()
-  delete process.env.APPIMAGE
   mocks.execFile.mockReset()
   mocks.spawn.mockReset()
   mocks.stat.mockReset()

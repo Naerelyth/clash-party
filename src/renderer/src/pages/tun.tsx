@@ -188,9 +188,7 @@ const Tun: React.FC = () => {
                     ? t('tun.linux.modeService')
                     : elevationStatus.mode === 'capability'
                       ? t('tun.linux.modeCapability')
-                      : elevationStatus.reason === 'appimage'
-                        ? t('tun.linux.unsupportedAppImage')
-                        : t('tun.linux.unsupportedNosuid')}
+                      : t('tun.linux.unsupportedNosuid')}
                 </span>
                 <Chip
                   size="sm"

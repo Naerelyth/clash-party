@@ -781,7 +781,6 @@ interface ITunElevationStatus {
   mode: 'service' | 'capability' | 'setuid' | 'admin' | 'unsupported'
   authorized: boolean
   serviceInstalled?: boolean
-  reason?: string
 }
 
 interface ISudoPasswordPrompt {

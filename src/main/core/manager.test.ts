@@ -215,7 +215,7 @@ beforeEach(() => {
   h.dismissNotification.mockReset()
   h.waitForMihomoLogsConnected.mockReset().mockResolvedValue(true)
   h.existsSync.mockReset().mockReturnValue(false)
-  h.resolveLinuxTunMode.mockReset().mockResolvedValue({ mode: 'capability' })
+  h.resolveLinuxTunMode.mockReset().mockResolvedValue('capability')
   h.uninstallLinuxTunService.mockReset().mockResolvedValue(undefined)
   h.validateTunPermissionsOnStartup.mockReset().mockResolvedValue(undefined)
   h.hasCoreCapabilities.mockReset().mockResolvedValue(false)
@@ -712,7 +712,7 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
       testProfileOnStart: false
     })
     h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'info', tun: { enable: false } })
-    h.resolveLinuxTunMode.mockResolvedValue({ mode: 'service' })
+    h.resolveLinuxTunMode.mockResolvedValue('service')
     h.helperClient.isReady.mockResolvedValue(true)
 
     let emitHelperEvent!: (ev: {
@@ -778,7 +778,7 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
 
   it('re-attaches a matching running_detached Helper session on startup and stops a mismatched one', async () => {
     h.existsSync.mockImplementation((p) => p === '/run/clash-party/helper.sock')
-    h.resolveLinuxTunMode.mockResolvedValue({ mode: 'service' })
+    h.resolveLinuxTunMode.mockResolvedValue('service')
     h.helperClient.isReady.mockResolvedValue(true)
     h.helperClient.status.mockResolvedValue({
       state: 'running_detached',
@@ -836,7 +836,7 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
       coreStartupMode: 'log',
       testProfileOnStart: false
     })
-    h.resolveLinuxTunMode.mockResolvedValue({ mode: 'capability' })
+    h.resolveLinuxTunMode.mockResolvedValue('capability')
 
     const mismatchReady = startCoreForStartup()
     await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
@@ -848,7 +848,7 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
 
   it('aborts tryAttachExistingHelperCore without falling into prepareCore when stopCoreForExit runs mid-attach', async () => {
     h.existsSync.mockImplementation((p) => p === '/run/clash-party/helper.sock')
-    h.resolveLinuxTunMode.mockResolvedValue({ mode: 'service' })
+    h.resolveLinuxTunMode.mockResolvedValue('service')
     h.helperClient.isReady.mockResolvedValue(true)
     h.helperClient.status.mockResolvedValue({
       state: 'running_detached',
@@ -891,7 +891,7 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
 
   it('reports needsCoreRestartForTun only when target helper or setcap privileges are actually granted', async () => {
     h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'info', tun: { enable: false } })
-    h.resolveLinuxTunMode.mockResolvedValue({ mode: 'capability' })
+    h.resolveLinuxTunMode.mockResolvedValue('capability')
     h.hasCoreCapabilities.mockResolvedValue(false)
 
     const { needsCoreRestartForTun, restartCore, startCore, stopCore } = await import('./manager')
@@ -902,7 +902,7 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
 
     // Still unprivileged (neither setcap nor helper ready) -> no futile restart
     await expect(needsCoreRestartForTun()).resolves.toBe(false)
-    h.resolveLinuxTunMode.mockResolvedValueOnce({ mode: 'service' })
+    h.resolveLinuxTunMode.mockResolvedValueOnce('service')
     h.helperClient.isReady.mockResolvedValueOnce(false)
     await expect(needsCoreRestartForTun()).resolves.toBe(false)
 
@@ -910,7 +910,7 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
     h.hasCoreCapabilities.mockResolvedValueOnce(true)
     await expect(needsCoreRestartForTun()).resolves.toBe(true)
 
-    h.resolveLinuxTunMode.mockResolvedValueOnce({ mode: 'service' })
+    h.resolveLinuxTunMode.mockResolvedValueOnce('service')
     h.helperClient.isReady.mockResolvedValueOnce(true)
     await expect(needsCoreRestartForTun()).resolves.toBe(true)
 
@@ -927,7 +927,7 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
 
   it('preserves TUN when service uninstall is cancelled, and disables TUN + restarts onto DirectCoreLauncher after uninstall succeeds', async () => {
     h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'info', tun: { enable: true } })
-    h.resolveLinuxTunMode.mockResolvedValue({ mode: 'service' })
+    h.resolveLinuxTunMode.mockResolvedValue('service')
     h.helperClient.isReady.mockResolvedValue(true)
 
     let emitHelperEvent!: (ev: {
