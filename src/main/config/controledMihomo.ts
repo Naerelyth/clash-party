@@ -149,8 +149,8 @@ export async function patchControledMihomoConfig(
       nextConfig.sniffer = cloneDefaultControledMihomoConfig().sniffer
     }
 
-    controledMihomoConfig = nextConfig
     await atomicWriteFile(controledMihomoConfigPath(), stringify(nextConfig), { encoding: 'utf8' })
+    controledMihomoConfig = nextConfig
     if (restoreDnsState) {
       await patchAppConfig({ controlDns: controlDnsBeforePause, controlDnsBeforePause: undefined })
     }

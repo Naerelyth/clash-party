@@ -181,31 +181,51 @@ describe('startup log-level override scoping', () => {
     expect(debugDiskConfig['log-level']).toBe('debug')
   })
 
-  it('coalesces background scheduleProfileRegeneration calls, flushes before getRuntimeConfigStr, and yields to direct generateProfile', async () => {
-    const { generateProfile, getRuntimeConfigStr, scheduleProfileRegeneration } =
-      await import('./factory')
+  it('debounces background scheduleProfileRegeneration across async ticks, flushes immediately on getRuntimeConfigStr, and cancels when direct generateProfile arrives', async () => {
+    vi.useFakeTimers()
+    try {
+      const { generateProfile, getRuntimeConfigStr, scheduleProfileRegeneration } =
+        await import('./factory')
 
-    h.controled = { 'log-level': 'info', tun: { enable: false } }
-    scheduleProfileRegeneration()
-    scheduleProfileRegeneration()
-    h.controled = { 'log-level': 'warning', tun: { enable: true } }
-    scheduleProfileRegeneration()
+      h.controled = { 'log-level': 'info', tun: { enable: false } }
+      scheduleProfileRegeneration()
+      await vi.advanceTimersByTimeAsync(40)
+      // Must NOT have started yet while follow-up IPCs arrive
+      expect(h.writeCount).toBe(0)
 
-    const flushed = parse(await getRuntimeConfigStr()) as {
-      'log-level': string
-      tun: { enable: boolean }
+      h.controled = { 'log-level': 'warning', tun: { enable: true } }
+      scheduleProfileRegeneration()
+      await vi.advanceTimersByTimeAsync(150)
+
+      expect(h.writeCount).toBe(1)
+      const afterDebounce = parse(await getRuntimeConfigStr()) as {
+        'log-level': string
+        tun: { enable: boolean }
+      }
+      expect(afterDebounce['log-level']).toBe('warning')
+      expect(afterDebounce.tun.enable).toBe(true)
+
+      // getRuntimeConfigStr flushes immediately without waiting for the 150ms debounce
+      h.writeCount = 0
+      h.controled = { 'log-level': 'debug', tun: { enable: true } }
+      scheduleProfileRegeneration()
+      const flushedNow = parse(await getRuntimeConfigStr()) as { 'log-level': string }
+      expect(h.writeCount).toBe(1)
+      expect(flushedNow['log-level']).toBe('debug')
+
+      // Direct generateProfile arriving on a later async tick (e.g. follow-up restartCore / mihomoHotReloadConfig IPC) cancels the pending debounce
+      h.writeCount = 0
+      scheduleProfileRegeneration()
+      await vi.advanceTimersByTimeAsync(30)
+      expect(h.writeCount).toBe(0)
+      h.controled = { 'log-level': 'error', tun: { enable: false } }
+      await generateProfile()
+      await vi.advanceTimersByTimeAsync(200)
+      const finalRuntime = parse(await getRuntimeConfigStr()) as { 'log-level': string }
+      expect(h.writeCount).toBe(1)
+      expect(finalRuntime['log-level']).toBe('error')
+    } finally {
+      vi.useRealTimers()
     }
-    expect(h.writeCount).toBe(1)
-    expect(flushed['log-level']).toBe('warning')
-    expect(flushed.tun.enable).toBe(true)
-
-    // A direct generateProfile supersedes an unstarted background regeneration
-    h.writeCount = 0
-    scheduleProfileRegeneration()
-    h.controled = { 'log-level': 'error', tun: { enable: false } }
-    await generateProfile()
-    const finalRuntime = parse(await getRuntimeConfigStr()) as { 'log-level': string }
-    expect(h.writeCount).toBe(1)
-    expect(finalRuntime['log-level']).toBe('error')
   })
 })

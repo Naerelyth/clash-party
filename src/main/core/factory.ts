@@ -32,9 +32,12 @@ import { evaluateDnsOverrideGuard, type DnsOverrideGuardResult } from './dnsOver
 const factoryLogger = createLogger('Factory')
 const SMART_OVERRIDE_ID = 'smart-core-override'
 
+const BACKGROUND_REGENERATION_DEBOUNCE_MS = 150
+
 let runtimeConfigStr: string = ''
 let runtimeConfig: IMihomoConfig = {} as IMihomoConfig
 let generationTail: Promise<void> = Promise.resolve()
+let backgroundGenerationTimer: NodeJS.Timeout | null = null
 let backgroundGenerationTicket = 0
 
 function enqueueProfileGeneration<T>(task: () => Promise<T>): Promise<T> {
@@ -44,6 +47,24 @@ function enqueueProfileGeneration<T>(task: () => Promise<T>): Promise<T> {
     () => undefined
   )
   return run
+}
+
+function clearBackgroundGenerationTimer(): void {
+  if (backgroundGenerationTimer) {
+    clearTimeout(backgroundGenerationTimer)
+    backgroundGenerationTimer = null
+  }
+}
+
+function enqueueBackgroundGeneration(ticket: number): void {
+  void enqueueProfileGeneration(async () => {
+    if (ticket !== backgroundGenerationTicket) return
+    try {
+      await generateProfileUnlocked()
+    } catch (error) {
+      factoryLogger.warn('Background profile regeneration failed', error)
+    }
+  })
 }
 
 interface GenerateProfileOptions {
@@ -306,6 +327,7 @@ export function generateProfile(
 ): Promise<GenerateProfileResult> {
   if (options.outputPath === undefined && options.updateRuntimeConfig !== false) {
     backgroundGenerationTicket++
+    clearBackgroundGenerationTimer()
     return enqueueProfileGeneration(() =>
       generateProfileUnlocked(pendingControledMihomoConfig, options)
     )
@@ -315,14 +337,12 @@ export function generateProfile(
 
 export function scheduleProfileRegeneration(): void {
   const ticket = ++backgroundGenerationTicket
-  void enqueueProfileGeneration(async () => {
-    if (ticket !== backgroundGenerationTicket) return
-    try {
-      await generateProfileUnlocked()
-    } catch (error) {
-      factoryLogger.warn('Background profile regeneration failed', error)
-    }
-  })
+  clearBackgroundGenerationTimer()
+  backgroundGenerationTimer = setTimeout(() => {
+    backgroundGenerationTimer = null
+    enqueueBackgroundGeneration(ticket)
+  }, BACKGROUND_REGENERATION_DEBOUNCE_MS)
+  backgroundGenerationTimer.unref?.()
 }
 
 async function applyRuleOverride(
@@ -506,6 +526,11 @@ function runOverrideScript(
 }
 
 export async function getRuntimeConfigStr(): Promise<string> {
+  if (backgroundGenerationTimer) {
+    const ticket = backgroundGenerationTicket
+    clearBackgroundGenerationTimer()
+    enqueueBackgroundGeneration(ticket)
+  }
   await generationTail
   return runtimeConfigStr
 }
