@@ -281,6 +281,10 @@ jobs:
         with:
           node-version: 22
           cache: 'pnpm'
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: services/helper/go.mod
       - name: Install Dependencies
         env:
           npm_config_arch: ${{ matrix.arch }}
@@ -638,6 +642,10 @@ jobs:
         with:
           node-version: 22
           cache: 'pnpm'
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: services/helper/go.mod
       - name: Install Dependencies
         run: pnpm install
       - name: Update Version for Dev Build

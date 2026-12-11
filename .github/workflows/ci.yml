@@ -66,3 +66,12 @@ jobs:
         run: pnpm install --ignore-scripts
       - name: Test
         run: pnpm test
+      - name: Setup Go (Linux Helper)
+        if: runner.os == 'Linux'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: services/helper/go.mod
+      - name: Test Linux Helper
+        if: runner.os == 'Linux'
+        working-directory: services/helper
+        run: go vet ./... && go test -race ./...
