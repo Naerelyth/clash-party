@@ -225,15 +225,49 @@ func writeAndActivateUnits(ownerUID uint32) error {
 	return nil
 }
 
-func runInstall() error {
+func runInstall(args []string) error {
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("install requires root privileges")
+	}
+	var specificCorePath string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--specific-core" && i+1 < len(args) {
+			specificCorePath = args[i+1]
+			i++
+		} else {
+			return fmt.Errorf("unknown install flag %q", args[i])
+		}
 	}
 	ownerUID, err := resolveInvokerOwnerUID()
 	if err != nil {
 		return err
 	}
+	if err := checkExistingUnitOwner(filepath.Join(systemdUnitDir, serviceUnitName), ownerUID); err != nil {
+		return err
+	}
+	if specificCorePath != "" {
+		if err := stageVerifiedCoreBinary(specificCorePath, blessedStateDir, ownerUID, 0); err != nil {
+			return err
+		}
+	}
 	return writeAndActivateUnits(ownerUID)
+}
+
+func runAuthorizeCore(args []string) error {
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("authorize-core requires root privileges")
+	}
+	if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
+		return fmt.Errorf("usage: clash-party-helper authorize-core <core-path>")
+	}
+	ownerUID, err := resolveInvokerOwnerUID()
+	if err != nil {
+		return err
+	}
+	if err := checkExistingUnitOwner(filepath.Join(systemdUnitDir, serviceUnitName), ownerUID); err != nil {
+		return err
+	}
+	return stageVerifiedCoreBinary(args[0], blessedStateDir, ownerUID, 0)
 }
 
 func runRefreshUnit() error {
@@ -263,5 +297,6 @@ func runUninstall() error {
 		}
 	}
 	_ = os.Remove(helperRuntimeDir)
+	cleanupBlessedCores(blessedStateDir)
 	return nil
 }

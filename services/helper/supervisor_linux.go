@@ -263,6 +263,7 @@ type supervisorConfig struct {
 	TrustedRoot      string
 	TrustedUID       uint32
 	RunDir           string
+	StateDir         string
 	UnitDir          string
 	Owner            userAccount
 	Logger           *diagLogger
@@ -330,7 +331,13 @@ func (s *coreSupervisor) Start(req startRequest) (*startResponse, *httpError) {
 	if err != nil {
 		return nil, newHTTPError(400, "invalid_request", fmt.Sprintf("invalid clientPid: %v", err))
 	}
-	corePath, httpErr := resolveBundledCorePath(s.cfg.HelperExe, req.CoreName, s.cfg.TrustedRoot, s.cfg.TrustedUID)
+	corePath, httpErr := resolveHelperCorePath(
+		s.cfg.HelperExe,
+		s.cfg.StateDir,
+		req.CoreName,
+		s.cfg.TrustedRoot,
+		s.cfg.TrustedUID,
+	)
 	if httpErr != nil {
 		return nil, httpErr
 	}

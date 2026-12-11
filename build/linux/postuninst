@@ -33,9 +33,10 @@ if [ "$should_cleanup" = true ]; then
         systemctl daemon-reload 2>/dev/null || true
         systemctl reset-failed clash-party-helper.socket clash-party-helper.service 2>/dev/null || true
     fi
-    rm -f /run/clash-party/helper.sock
-    rmdir /run/clash-party/core-* 2>/dev/null || true
-    rmdir /run/clash-party 2>/dev/null || true
+    rm -f /run/clash-party/helper.sock \
+          /var/lib/clash-party/cores/mihomo-specific
+    rmdir /run/clash-party/core-* /run/clash-party \
+          /var/lib/clash-party/cores /var/lib/clash-party 2>/dev/null || true
 
     if hash update-mime-database 2>/dev/null; then
         update-mime-database /usr/share/mime || true

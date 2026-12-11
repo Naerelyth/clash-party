@@ -131,9 +131,9 @@ func isValidSessionID(id string) bool {
 	return true
 }
 
-func isAllowedBundledCore(name string) bool {
+func isAllowedHelperCore(name string) bool {
 	switch name {
-	case "mihomo", "mihomo-alpha", "mihomo-smart":
+	case "mihomo", "mihomo-alpha", "mihomo-smart", "mihomo-specific":
 		return true
 	default:
 		return false

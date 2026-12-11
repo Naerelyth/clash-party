@@ -3,8 +3,10 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -12,6 +14,12 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+)
+
+const (
+	blessedStateDir    = "/var/lib/clash-party"
+	specificCoreName   = "mihomo-specific"
+	maxBlessedCoreSize = 256 * 1024 * 1024
 )
 
 type userAccount struct {
@@ -94,21 +102,150 @@ func verifyTrustedDir(dirPath string, expectedUID uint32) error {
 	return nil
 }
 
-func resolveBundledCorePath(helperExePath, coreName, trustedRoot string, expectedUID uint32) (string, *httpError) {
-	if !isAllowedBundledCore(coreName) {
-		return "", newHTTPError(400, "unsupported_core", fmt.Sprintf("core %q is not an allowed bundled core", coreName))
+func resolveHelperCorePath(helperExePath, stateDir, coreName, trustedRoot string, expectedUID uint32) (string, *httpError) {
+	if !isAllowedHelperCore(coreName) {
+		return "", newHTTPError(400, "unsupported_core", fmt.Sprintf("core %q is not an allowed helper core", coreName))
 	}
 	verifiedHelper, err := verifyTrustedBinary(helperExePath, trustedRoot, expectedUID)
 	if err != nil {
 		return "", newHTTPError(500, "core_verification_failed", fmt.Sprintf("helper binary verification failed: %v", err))
 	}
-	resourcesDir := filepath.Dir(filepath.Dir(verifiedHelper))
-	candidate := filepath.Join(resourcesDir, "sidecar", coreName)
+	var candidate string
+	if coreName == specificCoreName {
+		if stateDir == "" {
+			stateDir = blessedStateDir
+		}
+		candidate = filepath.Join(stateDir, "cores", specificCoreName)
+	} else {
+		resourcesDir := filepath.Dir(filepath.Dir(verifiedHelper))
+		candidate = filepath.Join(resourcesDir, "sidecar", coreName)
+	}
 	verifiedCore, err := verifyTrustedBinary(candidate, trustedRoot, expectedUID)
 	if err != nil {
 		return "", newHTTPError(400, "core_verification_failed", err.Error())
 	}
 	return verifiedCore, nil
+}
+
+func stageVerifiedCoreBinary(srcPath, stateDir string, ownerUID, dstOwnerUID uint32) error {
+	if !filepath.IsAbs(srcPath) {
+		return fmt.Errorf("source core path %q must be absolute", srcPath)
+	}
+	if !filepath.IsAbs(stateDir) {
+		return fmt.Errorf("state directory %q must be absolute", stateDir)
+	}
+
+	srcFD, err := syscall.Open(
+		srcPath,
+		syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC,
+		0,
+	)
+	if err != nil {
+		return fmt.Errorf("open source core %q: %w", srcPath, err)
+	}
+	srcFile := os.NewFile(uintptr(srcFD), srcPath)
+	defer srcFile.Close()
+
+	var st syscall.Stat_t
+	if err := syscall.Fstat(srcFD, &st); err != nil {
+		return fmt.Errorf("fstat source core %q: %w", srcPath, err)
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return fmt.Errorf("source core %q must be a regular file", srcPath)
+	}
+	if st.Uid != ownerUID {
+		return fmt.Errorf("source core %q owned by uid %d, want %d", srcPath, st.Uid, ownerUID)
+	}
+	if st.Size < 4 || st.Size > maxBlessedCoreSize {
+		return fmt.Errorf("source core %q has invalid size %d", srcPath, st.Size)
+	}
+
+	var magic [4]byte
+	if _, err := io.ReadFull(srcFile, magic[:]); err != nil {
+		return fmt.Errorf("read header of %q: %w", srcPath, err)
+	}
+	if !bytes.Equal(magic[:], []byte{0x7f, 'E', 'L', 'F'}) {
+		return fmt.Errorf("source core %q is not an ELF binary", srcPath)
+	}
+	if _, err := srcFile.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("rewind %q: %w", srcPath, err)
+	}
+
+	cleanStateDir := filepath.Clean(stateDir)
+	parentDir := filepath.Dir(cleanStateDir)
+	if err := verifyTrustedDir(parentDir, dstOwnerUID); err != nil {
+		return err
+	}
+	coresDir := filepath.Join(cleanStateDir, "cores")
+	for _, dir := range []string{cleanStateDir, coresDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("mkdir %q: %w", dir, err)
+		}
+		if err := os.Chmod(dir, 0o755); err != nil {
+			return fmt.Errorf("chmod %q: %w", dir, err)
+		}
+		if err := verifyTrustedDir(dir, dstOwnerUID); err != nil {
+			return err
+		}
+	}
+
+	tmp, err := os.CreateTemp(coresDir, ".mihomo-specific-*")
+	if err != nil {
+		return fmt.Errorf("create staging file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	written, err := io.Copy(tmp, io.LimitReader(srcFile, st.Size+1))
+	if err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("copy core binary: %w", err)
+	}
+	if written != st.Size {
+		_ = tmp.Close()
+		return fmt.Errorf("source core size changed during copy (%d != %d)", written, st.Size)
+	}
+	if dstOwnerUID == 0 && os.Geteuid() == 0 {
+		if err := tmp.Chown(0, 0); err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("chown staged core: %w", err)
+		}
+	}
+	if err := tmp.Chmod(0o755); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod staged core: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync staged core: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close staged core: %w", err)
+	}
+	if err := os.Rename(tmpPath, filepath.Join(coresDir, specificCoreName)); err != nil {
+		return fmt.Errorf("commit staged core: %w", err)
+	}
+	if os.Geteuid() == 0 {
+		_ = syscall.Removexattr(fmt.Sprintf("/proc/self/fd/%d", srcFD), "security.capability")
+	}
+	cleanup = false
+	return nil
+}
+
+func cleanupBlessedCores(stateDir string) {
+	if stateDir == "" {
+		return
+	}
+	cleanStateDir := filepath.Clean(stateDir)
+	coresDir := filepath.Join(cleanStateDir, "cores")
+	_ = os.Remove(filepath.Join(coresDir, specificCoreName))
+	_ = os.Remove(coresDir)
+	_ = os.Remove(cleanStateDir)
 }
 
 func verifyOwnerDirectory(dirPath string, ownerUID uint32) (string, error) {

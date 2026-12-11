@@ -24,11 +24,11 @@ func TestProtocolValidationAndDecodeJSON(t *testing.T) {
 		}
 	}
 
-	if !isAllowedBundledCore("mihomo") || !isAllowedBundledCore("mihomo-alpha") || !isAllowedBundledCore("mihomo-smart") {
-		t.Fatalf("expected bundled cores to be allowed")
+	if !isAllowedHelperCore("mihomo") || !isAllowedHelperCore("mihomo-alpha") || !isAllowedHelperCore("mihomo-smart") || !isAllowedHelperCore("mihomo-specific") {
+		t.Fatalf("expected helper cores to be allowed")
 	}
-	if isAllowedBundledCore("mihomo-specific") || isAllowedBundledCore("../mihomo") {
-		t.Fatalf("expected user/untrusted cores to be rejected")
+	if isAllowedHelperCore("mihomo-custom") || isAllowedHelperCore("../mihomo") {
+		t.Fatalf("expected unknown/untrusted cores to be rejected")
 	}
 
 	// Unknown fields must be rejected (anti-injection for args/binPath/-post-up)
@@ -94,20 +94,77 @@ func TestVerifyTrustedBinaryAndResolveBundledCore(t *testing.T) {
 		}
 	}
 
-	resolved, httpErr := resolveBundledCorePath(helperExe, "mihomo-smart", root, uid)
+	stateDir := filepath.Join(root, "var", "lib", "clash-party")
+	if err := os.MkdirAll(filepath.Join(root, "var", "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(root, "var"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(root, "var", "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	resolved, httpErr := resolveHelperCorePath(helperExe, stateDir, "mihomo-smart", root, uid)
 	if httpErr != nil || resolved != coreExe {
 		t.Fatalf("expected valid bundled core %q, got %q err=%v", coreExe, resolved, httpErr)
 	}
 
-	if _, httpErr := resolveBundledCorePath(helperExe, "mihomo-specific", root, uid); httpErr == nil || httpErr.Code != "unsupported_core" {
-		t.Fatalf("expected mihomo-specific rejection, got %v", httpErr)
+	if _, httpErr := resolveHelperCorePath(helperExe, stateDir, "mihomo-unknown", root, uid); httpErr == nil || httpErr.Code != "unsupported_core" {
+		t.Fatalf("expected unknown core rejection, got %v", httpErr)
+	}
+
+	// Unstaged mihomo-specific must be rejected until blessed via stageVerifiedCoreBinary
+	if _, httpErr := resolveHelperCorePath(helperExe, stateDir, "mihomo-specific", root, uid); httpErr == nil || httpErr.Code != "core_verification_failed" {
+		t.Fatalf("expected unstaged mihomo-specific rejection, got %v", httpErr)
+	}
+
+	// Stage valid ELF mihomo-specific -> accepted; symlink or non-ELF -> rejected
+	userCoresDir := filepath.Join(t.TempDir(), "user-cores")
+	if err := os.MkdirAll(userCoresDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nonELF := filepath.Join(userCoresDir, "bad-script")
+	if err := os.WriteFile(nonELF, []byte("#!/bin/sh\nid\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageVerifiedCoreBinary(nonELF, stateDir, uid, uid); err == nil {
+		t.Fatalf("expected non-ELF binary rejection")
+	}
+
+	validELF := filepath.Join(userCoresDir, "mihomo-specific")
+	elfPayload := append([]byte{0x7f, 'E', 'L', 'F'}, []byte("fake-mihomo-binary-payload")...)
+	if err := os.WriteFile(validELF, elfPayload, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symlinkELF := filepath.Join(userCoresDir, "link-specific")
+	if err := os.Symlink(validELF, symlinkELF); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageVerifiedCoreBinary(symlinkELF, stateDir, uid, uid); err == nil {
+		t.Fatalf("expected symlink source core rejection")
+	}
+	if err := stageVerifiedCoreBinary(validELF, stateDir, uid+1, uid); err == nil {
+		t.Fatalf("expected wrong-owner source core rejection")
+	}
+	if err := stageVerifiedCoreBinary(validELF, stateDir, uid, uid); err != nil {
+		t.Fatalf("stageVerifiedCoreBinary failed: %v", err)
+	}
+	resolvedSpecific, httpErr := resolveHelperCorePath(helperExe, stateDir, "mihomo-specific", root, uid)
+	wantSpecific := filepath.Join(stateDir, "cores", "mihomo-specific")
+	if httpErr != nil || resolvedSpecific != wantSpecific {
+		t.Fatalf("expected resolved blessed specific core %q, got %q err=%v", wantSpecific, resolvedSpecific, httpErr)
+	}
+	cleanupBlessedCores(stateDir)
+	if _, err := os.Lstat(stateDir); !os.IsNotExist(err) {
+		t.Fatalf("expected stateDir %q cleaned up, got err=%v", stateDir, err)
 	}
 
 	// Group-writable binary must be rejected
 	if err := os.Chmod(coreExe, 0o775); err != nil {
 		t.Fatal(err)
 	}
-	if _, httpErr := resolveBundledCorePath(helperExe, "mihomo-smart", root, uid); httpErr == nil {
+	if _, httpErr := resolveHelperCorePath(helperExe, stateDir, "mihomo-smart", root, uid); httpErr == nil {
 		t.Fatalf("expected group-writable binary rejection")
 	}
 
@@ -115,7 +172,7 @@ func TestVerifyTrustedBinaryAndResolveBundledCore(t *testing.T) {
 	if err := os.Chmod(coreExe, 0o755|os.ModeSetuid); err != nil {
 		t.Fatal(err)
 	}
-	if _, httpErr := resolveBundledCorePath(helperExe, "mihomo-smart", root, uid); httpErr == nil {
+	if _, httpErr := resolveHelperCorePath(helperExe, stateDir, "mihomo-smart", root, uid); httpErr == nil {
 		t.Fatalf("expected setuid binary rejection")
 	}
 	if err := os.Chmod(coreExe, 0o755); err != nil {
@@ -127,7 +184,7 @@ func TestVerifyTrustedBinaryAndResolveBundledCore(t *testing.T) {
 	if err := os.Symlink(coreExe, symlinkCore); err != nil {
 		t.Fatal(err)
 	}
-	if _, httpErr := resolveBundledCorePath(helperExe, "mihomo", root, uid); httpErr == nil {
+	if _, httpErr := resolveHelperCorePath(helperExe, stateDir, "mihomo", root, uid); httpErr == nil {
 		t.Fatalf("expected symlinked core binary rejection")
 	}
 
@@ -135,7 +192,7 @@ func TestVerifyTrustedBinaryAndResolveBundledCore(t *testing.T) {
 	if err := os.Chmod(sidecarDir, 0o775); err != nil {
 		t.Fatal(err)
 	}
-	if _, httpErr := resolveBundledCorePath(helperExe, "mihomo-smart", root, uid); httpErr == nil {
+	if _, httpErr := resolveHelperCorePath(helperExe, stateDir, "mihomo-smart", root, uid); httpErr == nil {
 		t.Fatalf("expected group-writable ancestor directory rejection")
 	}
 }

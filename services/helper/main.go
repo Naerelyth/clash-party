@@ -17,15 +17,19 @@ var version = "dev"
 
 func main() {
 	if len(os.Args) < 2 {
-		fatalf("usage: clash-party-helper <serve|install|refresh-unit|uninstall|version>")
+		fatalf("usage: clash-party-helper <serve|install|authorize-core|refresh-unit|uninstall|version>")
 	}
 
 	switch os.Args[1] {
 	case "version":
 		fmt.Println(version)
 	case "install":
-		if err := runInstall(); err != nil {
+		if err := runInstall(os.Args[2:]); err != nil {
 			fatalf("install failed: %v", err)
+		}
+	case "authorize-core":
+		if err := runAuthorizeCore(os.Args[2:]); err != nil {
+			fatalf("authorize-core failed: %v", err)
 		}
 	case "refresh-unit":
 		if err := runRefreshUnit(); err != nil {
@@ -61,6 +65,7 @@ func runServe(args []string) error {
 		trustedRoot = "/"
 		trustedUID  = uint32(0)
 		runDir      = helperRuntimeDir
+		stateDir    = blessedStateDir
 		unitDir     = systemdUnitDir
 		ownerUID    uint32
 	)
@@ -69,6 +74,7 @@ func runServe(args []string) error {
 		ownerUID = uint32(os.Getuid())
 		trustedUID = ownerUID
 		runDir = filepath.Dir(devSocket)
+		stateDir = filepath.Join(runDir, "state")
 		unitDir = ""
 		unixLn, err = listenDevUnixSocket(devSocket)
 		if err != nil {
@@ -130,6 +136,7 @@ func runServe(args []string) error {
 		TrustedRoot: trustedRoot,
 		TrustedUID:  trustedUID,
 		RunDir:      runDir,
+		StateDir:    stateDir,
 		UnitDir:     unitDir,
 	}, idleTimeout, logger)
 

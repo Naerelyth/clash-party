@@ -31,7 +31,10 @@ post_remove() {
         systemctl daemon-reload 2>/dev/null || true
         systemctl reset-failed clash-party-helper.socket clash-party-helper.service 2>/dev/null || true
     fi
-    rm -f /run/clash-party/helper.sock
+    rm -f /run/clash-party/helper.sock \
+          /var/lib/clash-party/cores/mihomo-specific
     rmdir /run/clash-party/core-* 2>/dev/null || true
     rmdir /run/clash-party 2>/dev/null || true
+    rmdir /var/lib/clash-party/cores 2>/dev/null || true
+    rmdir /var/lib/clash-party 2>/dev/null || true
 }
