@@ -8,6 +8,7 @@ import {
   getTunElevationStatus,
   grantTunPermissions,
   restartCore,
+  revokeTunPermissions,
   setupFirewall,
   uninstallTunService
 } from '@renderer/utils/ipc'
@@ -205,38 +206,69 @@ const Tun: React.FC = () => {
           {platform !== 'win32' && (
             <SettingItem title={t('tun.core.title')} divider>
               <div className="flex items-center gap-2">
-                {platform === 'linux' && elevationStatus?.serviceInstalled && (
-                  <Button
-                    size="sm"
-                    variant="flat"
-                    color="danger"
-                    isDisabled={authorizing || uninstalling}
-                    isLoading={uninstalling}
-                    onPress={async () => {
-                      setUninstalling(true)
-                      try {
-                        await uninstallTunService()
-                        new Notification(t('tun.notifications.serviceUninstallSuccess'))
-                      } catch (e) {
-                        if (!String(e).includes('Authentication cancelled')) {
-                          showErrorSync(e, t('common.error.coreAuthFailed'))
+                {platform === 'linux' &&
+                  elevationStatus?.mode === 'service' &&
+                  elevationStatus.serviceInstalled && (
+                    <Button
+                      size="sm"
+                      variant="flat"
+                      color="danger"
+                      isDisabled={authorizing || uninstalling}
+                      isLoading={uninstalling}
+                      onPress={async () => {
+                        setUninstalling(true)
+                        try {
+                          await uninstallTunService()
+                          new Notification(t('tun.notifications.serviceUninstallSuccess'))
+                        } catch (e) {
+                          if (!String(e).includes('Authentication cancelled')) {
+                            showErrorSync(e, t('common.error.coreAuthFailed'))
+                          }
+                        } finally {
+                          setUninstalling(false)
+                          await refreshElevationStatus()
                         }
-                      } finally {
-                        setUninstalling(false)
-                        await refreshElevationStatus()
-                      }
-                    }}
-                  >
-                    {t('tun.linux.uninstallService')}
-                  </Button>
-                )}
+                      }}
+                    >
+                      {t('tun.linux.uninstallService')}
+                    </Button>
+                  )}
+                {platform === 'linux' &&
+                  elevationStatus?.mode === 'capability' &&
+                  elevationStatus.authorized && (
+                    <Button
+                      size="sm"
+                      variant="flat"
+                      color="danger"
+                      isDisabled={authorizing || uninstalling}
+                      isLoading={uninstalling}
+                      onPress={async () => {
+                        setUninstalling(true)
+                        try {
+                          await revokeTunPermissions()
+                          new Notification(t('tun.notifications.permissionsRevoked'))
+                        } catch (e) {
+                          if (!String(e).includes('Authentication cancelled')) {
+                            showErrorSync(e, t('common.error.coreAuthFailed'))
+                          }
+                        } finally {
+                          setUninstalling(false)
+                          await refreshElevationStatus()
+                        }
+                      }}
+                    >
+                      {t('tun.linux.revokePermissions')}
+                    </Button>
+                  )}
                 <Button
                   size="sm"
                   color="primary"
                   isDisabled={
                     authorizing ||
                     uninstalling ||
-                    (platform === 'linux' && elevationStatus?.mode === 'unsupported')
+                    (platform === 'linux' &&
+                      (elevationStatus?.mode === 'unsupported' ||
+                        Boolean(elevationStatus?.authorized)))
                   }
                   isLoading={authorizing}
                   onPress={async () => {
@@ -257,7 +289,7 @@ const Tun: React.FC = () => {
                 >
                   {platform === 'linux' &&
                   elevationStatus?.mode === 'service' &&
-                  !elevationStatus.authorized
+                  !elevationStatus.serviceInstalled
                     ? t('tun.linux.installService')
                     : t('tun.core.auth')}
                 </Button>
