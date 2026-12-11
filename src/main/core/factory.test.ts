@@ -5,7 +5,8 @@ const h = vi.hoisted(() => ({
   profile: {} as Record<string, unknown>,
   controled: {} as Record<string, unknown>,
   overrides: {} as Record<string, string>,
-  written: ''
+  written: '',
+  writeCount: 0
 }))
 
 vi.mock('../config', () => ({
@@ -32,6 +33,7 @@ vi.mock('../utils/age', () => ({ decryptAgeContent: async (content: string) => c
 vi.mock('../utils/safeFile', () => ({
   atomicWriteFile: async (_path: string, content: string) => {
     h.written = content
+    h.writeCount++
   }
 }))
 vi.mock('../local/service', () => ({ compileLocalRuntime: vi.fn() }))
@@ -53,6 +55,7 @@ async function generatedTun(): Promise<Record<string, unknown>> {
 beforeEach(() => {
   vi.resetModules()
   h.written = ''
+  h.writeCount = 0
   h.overrides = {}
   h.profile = { proxies: [], rules: [] }
   // What the TUN page stores when its exclude list was never filled in.
@@ -176,5 +179,33 @@ describe('startup log-level override scoping', () => {
     expect(debugResult.effectiveLogLevel).toBe('debug')
     expect(debugResult.startupLogLevelOverridden).toBe(false)
     expect(debugDiskConfig['log-level']).toBe('debug')
+  })
+
+  it('coalesces background scheduleProfileRegeneration calls, flushes before getRuntimeConfigStr, and yields to direct generateProfile', async () => {
+    const { generateProfile, getRuntimeConfigStr, scheduleProfileRegeneration } =
+      await import('./factory')
+
+    h.controled = { 'log-level': 'info', tun: { enable: false } }
+    scheduleProfileRegeneration()
+    scheduleProfileRegeneration()
+    h.controled = { 'log-level': 'warning', tun: { enable: true } }
+    scheduleProfileRegeneration()
+
+    const flushed = parse(await getRuntimeConfigStr()) as {
+      'log-level': string
+      tun: { enable: boolean }
+    }
+    expect(h.writeCount).toBe(1)
+    expect(flushed['log-level']).toBe('warning')
+    expect(flushed.tun.enable).toBe(true)
+
+    // A direct generateProfile supersedes an unstarted background regeneration
+    h.writeCount = 0
+    scheduleProfileRegeneration()
+    h.controled = { 'log-level': 'error', tun: { enable: false } }
+    await generateProfile()
+    const finalRuntime = parse(await getRuntimeConfigStr()) as { 'log-level': string }
+    expect(h.writeCount).toBe(1)
+    expect(finalRuntime['log-level']).toBe('error')
   })
 })

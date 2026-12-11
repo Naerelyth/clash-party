@@ -34,6 +34,17 @@ const SMART_OVERRIDE_ID = 'smart-core-override'
 
 let runtimeConfigStr: string = ''
 let runtimeConfig: IMihomoConfig = {} as IMihomoConfig
+let generationTail: Promise<void> = Promise.resolve()
+let backgroundGenerationTicket = 0
+
+function enqueueProfileGeneration<T>(task: () => Promise<T>): Promise<T> {
+  const run = generationTail.then(task, task)
+  generationTail = run.then(
+    () => undefined,
+    () => undefined
+  )
+  return run
+}
 
 interface GenerateProfileOptions {
   profileId?: string
@@ -163,7 +174,7 @@ function mergeTunRouteExcludeAddress(
   return merged
 }
 
-export async function generateProfile(
+async function generateProfileUnlocked(
   pendingControledMihomoConfig?: Partial<IMihomoConfig>,
   options: GenerateProfileOptions = {}
 ): Promise<GenerateProfileResult> {
@@ -268,14 +279,12 @@ export async function generateProfile(
   const effectiveLogLevel = normalizeCoreLogLevel(profile['log-level'])
   profile['log-level'] = effectiveLogLevel
   const nextRuntimeConfigStr = stringify(profile)
-  const coreProfile = { ...profile }
   const startupLogLevelOverridden =
     options.ensureStartupLogLevel === true && !['info', 'debug'].includes(effectiveLogLevel)
   // 日志解析启动检测需要基础日志；热重载、预览和 Gist 保留用户的实际配置。
-  if (startupLogLevelOverridden) {
-    coreProfile['log-level'] = 'info'
-  }
-  const coreConfigStr = stringify(coreProfile)
+  const coreConfigStr = startupLogLevelOverridden
+    ? stringify({ ...profile, 'log-level': 'info' })
+    : nextRuntimeConfigStr
   if (diffWorkDir && options.outputPath === undefined) {
     await prepareProfileWorkDir(profileId)
   }
@@ -289,6 +298,31 @@ export async function generateProfile(
     runtimeConfigStr = nextRuntimeConfigStr
   }
   return { profileId, dnsGuard, effectiveLogLevel, startupLogLevelOverridden }
+}
+
+export function generateProfile(
+  pendingControledMihomoConfig?: Partial<IMihomoConfig>,
+  options: GenerateProfileOptions = {}
+): Promise<GenerateProfileResult> {
+  if (options.outputPath === undefined && options.updateRuntimeConfig !== false) {
+    backgroundGenerationTicket++
+    return enqueueProfileGeneration(() =>
+      generateProfileUnlocked(pendingControledMihomoConfig, options)
+    )
+  }
+  return generateProfileUnlocked(pendingControledMihomoConfig, options)
+}
+
+export function scheduleProfileRegeneration(): void {
+  const ticket = ++backgroundGenerationTicket
+  void enqueueProfileGeneration(async () => {
+    if (ticket !== backgroundGenerationTicket) return
+    try {
+      await generateProfileUnlocked()
+    } catch (error) {
+      factoryLogger.warn('Background profile regeneration failed', error)
+    }
+  })
 }
 
 async function applyRuleOverride(
@@ -472,6 +506,7 @@ function runOverrideScript(
 }
 
 export async function getRuntimeConfigStr(): Promise<string> {
+  await generationTail
   return runtimeConfigStr
 }
 

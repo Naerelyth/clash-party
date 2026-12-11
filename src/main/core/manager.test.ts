@@ -689,6 +689,57 @@ describe('startup log state machine and Tailscale/TUN observer integration', () 
     await expect(startPromises[0]).resolves.toBeUndefined()
     expect(h.patchMihomoConfig).not.toHaveBeenCalled()
   })
+
+  it('emits groupsUpdated immediately on controller + provider readiness before slow log-level patch, and falls back after 1500ms if provider log is absent', async () => {
+    let resolveLogsConnected!: (connected: boolean) => void
+    h.waitForMihomoLogsConnected.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        resolveLogsConnected = resolve
+      })
+    )
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'silent', tun: { enable: false } })
+    h.generateProfile.mockResolvedValue({
+      profileId: 'A',
+      dnsGuard: undefined,
+      effectiveLogLevel: 'silent',
+      startupLogLevelOverridden: true
+    })
+
+    const { startCore, stopCore } = await import('./manager')
+    const readyPromise = startCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+
+    emitApiReady(coreProcs[0])
+    const startPromises = await readyPromise
+    coreProcs[0].stdout.emit('data', Buffer.from('Start initial compatible provider default\n'))
+
+    // groupsUpdated and rulesUpdated must fire BEFORE waitForMihomoLogsConnected / patchMihomoConfig finish
+    await vi.waitFor(() => expect(h.events).toEqual(['groupsUpdated', 'rulesUpdated']))
+    expect(h.patchMihomoConfig).not.toHaveBeenCalled()
+
+    resolveLogsConnected(true)
+    await startPromises[0]
+    // No duplicate groupsUpdated/rulesUpdated emitted after log-level restoration
+    expect(h.events).toEqual(['groupsUpdated', 'rulesUpdated', 'log level restored'])
+    await stopCore()
+
+    // Fallback path: profile without compatible providers omits 'Start initial compatible provider default'
+    vi.useFakeTimers()
+    h.events.length = 0
+    h.patchMihomoConfig.mockClear()
+    const fallbackReady = startCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(2))
+    emitApiReady(coreProcs[1])
+    const fallbackPromises = await fallbackReady
+
+    await vi.advanceTimersByTimeAsync(1499)
+    expect(h.events).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    await fallbackPromises[0]
+    expect(h.events).toEqual(['groupsUpdated', 'rulesUpdated', 'log level restored'])
+    vi.useRealTimers()
+    await stopCore()
+  })
 })
 
 describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () => {

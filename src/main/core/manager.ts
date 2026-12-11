@@ -125,6 +125,7 @@ const tunRecoveryDelay = 2000
 const tunOfflineMaxChecks = 5
 const tunDuplicateLineWindowMs = 500
 const coreStartupLogsConnectTimeoutMs = 1000
+const coreInitialProviderFallbackMs = 1500
 const coreProcessNames = ['mihomo', 'mihomo-alpha', 'mihomo-smart', 'mihomo-specific'] as const
 const tailscaleAuthNotificationKeyPrefix = 'tailscale-auth:'
 
@@ -672,6 +673,12 @@ async function launchCoreLease(config: CoreConfig): Promise<CoreProcessLease> {
 
 export interface CompleteCoreStartupOptions {
   restoreLogLevel?: boolean
+  notifyDataUpdated?: boolean
+}
+
+function notifyRendererCoreDataUpdated(): void {
+  mainWindow?.webContents.send('groupsUpdated')
+  mainWindow?.webContents.send('rulesUpdated')
 }
 
 // 内核就绪后的收尾。Gist 同步要经本地代理请求 GitHub 两次，慢的时候要好几秒，而界面刷新并不依赖它：
@@ -680,7 +687,7 @@ export async function completeCoreStartup(
   logLevel: LogLevel,
   options: CompleteCoreStartupOptions = {}
 ): Promise<void> {
-  const { restoreLogLevel = true } = options
+  const { restoreLogLevel = true, notifyDataUpdated = true } = options
   const gistSync = uploadRuntimeConfigIfChanged().catch((error) => {
     managerLogger.warn('Failed to sync runtime config to Gist', error)
   })
@@ -689,8 +696,9 @@ export async function completeCoreStartup(
       await patchMihomoConfig({ 'log-level': logLevel })
     }
   } finally {
-    mainWindow?.webContents.send('groupsUpdated')
-    mainWindow?.webContents.send('rulesUpdated')
+    if (notifyDataUpdated) {
+      notifyRendererCoreDataUpdated()
+    }
   }
   await gistSync
 }
@@ -822,11 +830,20 @@ function setupCoreListeners(
   let sawApiReady = false
   let sawInitialProviderReady = false
   let startupCompletionStarted = false
+  let controllerReadyPromise: Promise<void> | null = null
   let apiStreamsPromise: Promise<void> | null = null
+  let providerFallbackTimer: NodeJS.Timeout | undefined
   let resolveCompletionPromise!: () => void
   const completionPromise = new Promise<void>((res) => {
     resolveCompletionPromise = res
   })
+
+  const clearProviderFallbackTimer = (): void => {
+    if (providerFallbackTimer) {
+      clearTimeout(providerFallbackTimer)
+      providerFallbackTimer = undefined
+    }
+  }
 
   const startupTimer =
     startupMode === 'log'
@@ -857,6 +874,7 @@ function setupCoreListeners(
       return rawOutputSession.closed
     },
     close: () => {
+      clearProviderFallbackTimer()
       rawOutputSession.close()
       resolveCompletionPromise()
     }
@@ -896,10 +914,16 @@ function setupCoreListeners(
     reject(reason)
   }
 
-  const startMihomoApiStreams = async (): Promise<void> => {
+  const ensureControllerReady = async (): Promise<void> => {
     await waitForCoreReady()
     if (!isCurrentAttemptActive()) return
     await getAxios(true)
+  }
+
+  const startMihomoApiStreams = async (
+    readyPromise: Promise<void> = ensureControllerReady()
+  ): Promise<void> => {
+    await readyPromise
     if (!isCurrentAttemptActive()) return
     await Promise.all([
       startMihomoTraffic(),
@@ -983,9 +1007,18 @@ function setupCoreListeners(
       return
     }
     startupCompletionStarted = true
+    clearProviderFallbackTimer()
 
     void (async () => {
       try {
+        if (controllerReadyPromise) {
+          await controllerReadyPromise.catch(() => {})
+        }
+        if (!isCurrentAttemptActive()) return
+        // 控制器可连通且初始 provider 已就绪时立即通知前端拉取代理组，
+        // 避免被后续 WebSocket 建连或阻塞在 Mihomo generalLock 上的 PATCH /configs 拖慢数秒。
+        notifyRendererCoreDataUpdated()
+
         if (apiStreamsPromise) {
           await apiStreamsPromise.catch(() => {})
         }
@@ -997,7 +1030,10 @@ function setupCoreListeners(
         const targetLevel = await resolveCurrentConfiguredLogLevel(logLevel)
         if (!isCurrentAttemptActive()) return
         const shouldRestoreLogLevel = startupLogLevelOverridden || targetLevel !== logLevel
-        await completeCoreStartup(targetLevel, { restoreLogLevel: shouldRestoreLogLevel })
+        await completeCoreStartup(targetLevel, {
+          restoreLogLevel: shouldRestoreLogLevel,
+          notifyDataUpdated: false
+        })
       } catch (error) {
         managerLogger.warn('Failed to complete core startup', error)
       } finally {
@@ -1071,7 +1107,22 @@ function setupCoreListeners(
     if (isApiReady && !sawApiReady) {
       sawApiReady = true
       resolveStartup([completionPromise])
-      apiStreamsPromise = startMihomoApiStreams()
+      controllerReadyPromise = ensureControllerReady()
+      controllerReadyPromise
+        .then(() => {
+          if (sawInitialProviderReady || startupCompletionStarted || !isCurrentAttemptActive()) {
+            return
+          }
+          providerFallbackTimer = setTimeout(() => {
+            providerFallbackTimer = undefined
+            if (!sawInitialProviderReady && isCurrentAttemptActive()) {
+              sawInitialProviderReady = true
+              maybeRunLogStartupCompletion()
+            }
+          }, coreInitialProviderFallbackMs)
+        })
+        .catch(() => {})
+      apiStreamsPromise = startMihomoApiStreams(controllerReadyPromise)
       apiStreamsPromise.catch((error) => {
         managerLogger.warn('Failed to start Mihomo API streams', error)
       })
