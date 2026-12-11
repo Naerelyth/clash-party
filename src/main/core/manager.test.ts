@@ -824,7 +824,7 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
     })
 
     await stopCore()
-    expect(h.helperClient.stop).toHaveBeenCalledWith('detached-session-1', false, 3000)
+    expect(h.helperClient.stop).toHaveBeenCalledWith('detached-session-1', false, 4500)
 
     // Mismatched core (user switched to mihomo-specific) stops detached session and spawns direct core
     h.helperClient.stop.mockClear()

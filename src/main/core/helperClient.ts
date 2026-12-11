@@ -5,7 +5,7 @@ import type { ControllerEndpoint } from './controller'
 import { createLineBuffer, DEFAULT_CORE_LOG_LINE_LIMIT } from './coreLog'
 
 export const LINUX_HELPER_SOCKET_PATH = '/run/clash-party/helper.sock'
-export const HELPER_PROTOCOL_VERSION = 1
+export const HELPER_PROTOCOL_VERSION = 2
 
 export type BundledHelperCoreName = 'mihomo' | 'mihomo-alpha' | 'mihomo-smart'
 

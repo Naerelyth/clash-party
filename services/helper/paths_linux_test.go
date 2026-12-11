@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -226,5 +227,77 @@ func TestLookupUserAccountAndPasswdParsing(t *testing.T) {
 	}
 	if selfAcc.UID != uint32(os.Getuid()) {
 		t.Fatalf("expected uid %d, got %+v", os.Getuid(), selfAcc)
+	}
+}
+
+func TestReclaimDirectoryTreeSkipsSymlinksHardlinksAndSpecialFiles(t *testing.T) {
+	uid := uint32(os.Getuid())
+	gid := uint32(os.Getgid())
+	base := t.TempDir()
+
+	workDir := filepath.Join(base, "work")
+	outsideDir := filepath.Join(base, "outside")
+	for _, dir := range []string{workDir, filepath.Join(workDir, "ruleset"), outsideDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cacheFile := filepath.Join(workDir, "cache.db")
+	ruleFile := filepath.Join(workDir, "ruleset", "geosite.mrs")
+	hardSrc := filepath.Join(outsideDir, "shared.bin")
+	hardDst := filepath.Join(workDir, "hardlinked.bin")
+	outsideTarget := filepath.Join(outsideDir, "secret.txt")
+
+	for _, f := range []string{cacheFile, ruleFile, hardSrc, outsideTarget} {
+		if err := os.WriteFile(f, []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(hardSrc, hardDst); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideTarget, filepath.Join(workDir, "file-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(workDir, "dir-link")); err != nil {
+		t.Fatal(err)
+	}
+	fifoPath := filepath.Join(workDir, "pipe.fifo")
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reclaimedInodes := make(map[uint64]bool)
+	// Pass gid+1 so children (owned by gid) need reclaiming while workDir (owned by uid) passes root ownership check.
+	reclaimDirectoryTree(workDir, uid, gid+1, func(fd int) error {
+		var st syscall.Stat_t
+		if err := syscall.Fstat(fd, &st); err != nil {
+			return err
+		}
+		reclaimedInodes[uint64(st.Ino)] = true
+		return nil
+	})
+
+	inodeOf := func(p string) uint64 {
+		_, st, err := lstatSys(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return uint64(st.Ino)
+	}
+
+	for _, mustReclaim := range []string{cacheFile, filepath.Join(workDir, "ruleset"), ruleFile} {
+		if !reclaimedInodes[inodeOf(mustReclaim)] {
+			t.Fatalf("expected %s to be selected for ownership reclamation", mustReclaim)
+		}
+	}
+	for _, mustSkip := range []string{hardDst, outsideTarget, outsideDir, fifoPath} {
+		if reclaimedInodes[inodeOf(mustSkip)] {
+			t.Fatalf("expected %s to be skipped by ownership reclamation", mustSkip)
+		}
+	}
+	if len(reclaimedInodes) != 3 {
+		t.Fatalf("expected exactly 3 reclaimed inodes, got %d", len(reclaimedInodes))
 	}
 }

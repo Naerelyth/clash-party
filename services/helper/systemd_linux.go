@@ -67,11 +67,10 @@ StartLimitBurst=5
 [Service]
 Type=simple
 ExecStart=%s serve
+UMask=0007
 Environment=CLASH_PARTY_HELPER_OWNER_UID=%d
 Environment=CLASH_PARTY_HELPER_OWNER_GID=%d
-Environment=CLASH_PARTY_HELPER_IDLE_TIMEOUT=60s
-NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+Environment=CLASH_PARTY_HELPER_IDLE_TIMEOUT=20s
 KillMode=control-group
 TimeoutStopSec=8s
 Restart=on-failure
@@ -79,13 +78,13 @@ RestartSec=2s
 `, socketUnitName, socketUnitName, quotedUnitArg(helperPath), ownerUID, ownerGID)
 }
 
-func checkExistingUnitOwner(servicePath string, targetOwnerUID uint32) error {
+func readInstalledUnitOwnerUID(servicePath string) (uint32, bool, error) {
 	raw, err := os.ReadFile(servicePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return 0, false, nil
 		}
-		return err
+		return 0, false, err
 	}
 	const prefix = "Environment=CLASH_PARTY_HELPER_OWNER_UID="
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -93,10 +92,21 @@ func checkExistingUnitOwner(servicePath string, targetOwnerUID uint32) error {
 		if strings.HasPrefix(line, prefix) {
 			val := strings.TrimSpace(strings.TrimPrefix(line, prefix))
 			existingUID, parseErr := strconv.ParseUint(val, 10, 32)
-			if parseErr == nil && uint32(existingUID) != targetOwnerUID {
-				return fmt.Errorf("already_installed_for_other_user: service is owned by uid %d", existingUID)
+			if parseErr == nil && existingUID > 0 {
+				return uint32(existingUID), true, nil
 			}
 		}
+	}
+	return 0, false, nil
+}
+
+func checkExistingUnitOwner(servicePath string, targetOwnerUID uint32) error {
+	existingUID, found, err := readInstalledUnitOwnerUID(servicePath)
+	if err != nil || !found {
+		return err
+	}
+	if existingUID != targetOwnerUID {
+		return fmt.Errorf("already_installed_for_other_user: service is owned by uid %d", existingUID)
 	}
 	return nil
 }
@@ -152,14 +162,7 @@ func atomicWriteUnitFile(targetPath, content string) error {
 	return nil
 }
 
-func runInstall() error {
-	if os.Geteuid() != 0 {
-		return fmt.Errorf("install requires root privileges")
-	}
-	ownerUID, err := resolveInvokerOwnerUID()
-	if err != nil {
-		return err
-	}
+func writeAndActivateUnits(ownerUID uint32) error {
 	account, err := lookupUserAccount(ownerUID)
 	if err != nil {
 		return err
@@ -205,6 +208,29 @@ func runInstall() error {
 		return fmt.Errorf("systemctl restart %s: %v (%s)", socketUnitName, err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+func runInstall() error {
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("install requires root privileges")
+	}
+	ownerUID, err := resolveInvokerOwnerUID()
+	if err != nil {
+		return err
+	}
+	return writeAndActivateUnits(ownerUID)
+}
+
+func runRefreshUnit() error {
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("refresh-unit requires root privileges")
+	}
+	servicePath := filepath.Join(systemdUnitDir, serviceUnitName)
+	ownerUID, found, err := readInstalledUnitOwnerUID(servicePath)
+	if err != nil || !found {
+		return err
+	}
+	return writeAndActivateUnits(ownerUID)
 }
 
 func runUninstall() error {

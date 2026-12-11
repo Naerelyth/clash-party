@@ -53,13 +53,19 @@ func TestSystemdUnitRenderingAndCrossUserProtection(t *testing.T) {
 	if !strings.Contains(svcUnit, `ExecStart="/opt/clash party/100%%/helper" serve`) {
 		t.Fatalf("expected escaped ExecStart in service unit:\n%s", svcUnit)
 	}
-	if !strings.Contains(svcUnit, "NoNewPrivileges=yes") || !strings.Contains(svcUnit, "CapabilityBoundingSet=") {
-		t.Fatalf("expected security hardening directives in service unit:\n%s", svcUnit)
+	if !strings.Contains(svcUnit, "UMask=0007") || !strings.Contains(svcUnit, "CLASH_PARTY_HELPER_IDLE_TIMEOUT=20s") {
+		t.Fatalf("expected UMask=0007 and 20s idle timeout in service unit:\n%s", svcUnit)
+	}
+	if strings.Contains(svcUnit, "NoNewPrivileges=") || strings.Contains(svcUnit, "CapabilityBoundingSet=") {
+		t.Fatalf("service unit must not restrict root euid/capabilities needed by Polkit resolvectl and signal delivery:\n%s", svcUnit)
 	}
 
 	unitFile := filepath.Join(t.TempDir(), "clash-party-helper.service")
 	if err := os.WriteFile(unitFile, []byte(svcUnit), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	if gotUID, found, err := readInstalledUnitOwnerUID(unitFile); err != nil || !found || gotUID != 1000 {
+		t.Fatalf("expected installed unit owner uid 1000, got uid=%d found=%v err=%v", gotUID, found, err)
 	}
 	if err := checkExistingUnitOwner(unitFile, 1000); err != nil {
 		t.Fatalf("same owner upgrade should be allowed: %v", err)
@@ -224,7 +230,7 @@ func TestHelperEndToEndLifecycleEventsWatchdogAndIdleExit(t *testing.T) {
 	var ping pingResponse
 	_ = json.NewDecoder(pingResp.Body).Decode(&ping)
 	pingResp.Body.Close()
-	if ping.ProtocolVersion != 1 || ping.OwnerUID != uint32(os.Getuid()) {
+	if ping.ProtocolVersion != protocolVersion || ping.OwnerUID != uint32(os.Getuid()) {
 		t.Fatalf("unexpected ping response: %+v", ping)
 	}
 

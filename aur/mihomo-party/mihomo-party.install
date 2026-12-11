@@ -14,8 +14,10 @@ post_install() {
 }
 
 post_upgrade() {
-    if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet clash-party-helper.service; then
-        systemctl restart clash-party-helper.service 2>/dev/null || true
+    if command -v systemctl >/dev/null 2>&1 && [ -f /etc/systemd/system/clash-party-helper.service ] && [ -x /opt/clash-party/resources/helper/clash-party-helper ]; then
+        if grep -Fq '/opt/clash-party/' /etc/systemd/system/clash-party-helper.service 2>/dev/null; then
+            /opt/clash-party/resources/helper/clash-party-helper refresh-unit 2>/dev/null || true
+        fi
     fi
 }
 

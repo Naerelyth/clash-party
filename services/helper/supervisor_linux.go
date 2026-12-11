@@ -19,10 +19,6 @@ import (
 )
 
 const (
-	capNetBindService = 10
-	capNetAdmin       = 12
-	capNetRaw         = 13
-
 	maxLogLineBytes   = 16 * 1024
 	sessionEventLimit = 1024
 	helperLogLimit    = 200
@@ -285,13 +281,13 @@ type coreSupervisor struct {
 
 func newCoreSupervisor(cfg supervisorConfig) *coreSupervisor {
 	if cfg.StopGrace <= 0 {
-		cfg.StopGrace = 3 * time.Second
+		cfg.StopGrace = 2 * time.Second
 	}
 	if cfg.KillGrace <= 0 {
-		cfg.KillGrace = 1500 * time.Millisecond
+		cfg.KillGrace = 1 * time.Second
 	}
 	if cfg.WatchdogInterval <= 0 {
-		cfg.WatchdogInterval = 5 * time.Second
+		cfg.WatchdogInterval = 2 * time.Second
 	}
 	return &coreSupervisor{cfg: cfg}
 }
@@ -371,7 +367,7 @@ func (s *coreSupervisor) Start(req startRequest) (*startResponse, *httpError) {
 	args := []string{"-d", workDir, "-ext-ctl-unix", sockPath}
 
 	started := make(chan error, 1)
-	go s.runLockedProcess(sess, corePath, args, workDir, env, started)
+	go s.runLockedProcess(sess, corePath, args, workDir, safePath, env, started)
 
 	if spawnErr := <-started; spawnErr != nil {
 		_ = unlinkControllerSocket(s.cfg.RunDir, s.cfg.Owner.UID, req.SessionID)
@@ -409,17 +405,27 @@ func (s *coreSupervisor) Start(req startRequest) (*startResponse, *httpError) {
 	}, nil
 }
 
+func (s *coreSupervisor) reclaimWorkDirs(workDir, safePath string) {
+	reclaimDirectoryOwnership(workDir, s.cfg.Owner.UID, s.cfg.Owner.GID)
+	if safePath != "" && safePath != workDir {
+		reclaimDirectoryOwnership(safePath, s.cfg.Owner.UID, s.cfg.Owner.GID)
+	}
+}
+
 func (s *coreSupervisor) runLockedProcess(
 	sess *coreSession,
 	corePath string,
 	args []string,
 	workDir string,
+	safePath string,
 	env []string,
 	started chan<- error,
 ) {
 	// Keep this OS thread locked until cmd.Wait() returns so thread exit never triggers Pdeathsig early.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+
+	s.reclaimWorkDirs(workDir, safePath)
 
 	cmd := exec.Command(corePath, args...)
 	cmd.Dir = workDir
@@ -429,12 +435,14 @@ func (s *coreSupervisor) runLockedProcess(
 		Pdeathsig: syscall.SIGTERM,
 	}
 	if os.Geteuid() == 0 {
+		// Run mihomo with root euid (satisfying systemd-resolved Polkit org.freedesktop.resolve1,
+		// /proc/sys/net/* sysctls, auto-redirect nftables, and strict find-process) while setting
+		// primary GID to owner.GID under UMask=0007 so the controller socket is owner-accessible.
 		sysAttr.Credential = &syscall.Credential{
-			Uid:    s.cfg.Owner.UID,
+			Uid:    0,
 			Gid:    s.cfg.Owner.GID,
 			Groups: []uint32{},
 		}
-		sysAttr.AmbientCaps = []uintptr{capNetAdmin, capNetBindService, capNetRaw}
 	}
 	cmd.SysProcAttr = sysAttr
 
@@ -460,6 +468,19 @@ func (s *coreSupervisor) runLockedProcess(
 	sess.mu.Unlock()
 	started <- nil
 
+	stopPostStartReclaim := make(chan struct{})
+	postStartReclaimDone := make(chan struct{})
+	go func() {
+		defer close(postStartReclaimDone)
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-stopPostStartReclaim:
+		case <-timer.C:
+			s.reclaimWorkDirs(workDir, safePath)
+		}
+	}()
+
 	var pipeWG sync.WaitGroup
 	pipeWG.Add(2)
 	go func() {
@@ -478,6 +499,8 @@ func (s *coreSupervisor) runLockedProcess(
 	// Drain both pipes completely before cmd.Wait() closes them.
 	pipeWG.Wait()
 	waitErr := cmd.Wait()
+	close(stopPostStartReclaim)
+	<-postStartReclaimDone
 
 	var codePtr *int
 	var sigPtr *string
@@ -495,14 +518,17 @@ func (s *coreSupervisor) runLockedProcess(
 	}
 
 	_ = unlinkControllerSocket(s.cfg.RunDir, s.cfg.Owner.UID, sess.sessionID)
+	s.reclaimWorkDirs(workDir, safePath)
+
 	sess.appendEvent(coreEvent{Type: "exit", Code: codePtr, Signal: sigPtr})
-	close(sess.done)
 
 	s.mu.Lock()
 	if s.active == sess {
 		s.active = nil
 	}
+	close(sess.done)
 	s.mu.Unlock()
+
 	if s.cfg.OnStateChange != nil {
 		s.cfg.OnStateChange()
 	}
@@ -558,7 +584,10 @@ func (s *coreSupervisor) stopIfStillAttachedToClient(sess *coreSession, clientPI
 	}
 
 	s.cfg.Logger.Printf("attached client pid=%d disappeared; stopping session=%s", clientPID, sess.sessionID)
-	_ = s.stopSession(sess, false)
+	if err := s.stopSession(sess, false); err != nil {
+		s.cfg.Logger.Printf("failed to stop orphaned session=%s pid=%d: %v", sess.sessionID, sess.pid, err)
+		return false
+	}
 	return true
 }
 
@@ -657,15 +686,21 @@ func (s *coreSupervisor) Shutdown() {
 
 func (s *coreSupervisor) stopSession(sess *coreSession, force bool) error {
 	if !force {
-		_ = sess.signal(syscall.SIGTERM)
-		select {
-		case <-sess.done:
-			return nil
-		case <-time.After(s.cfg.StopGrace):
+		if err := sess.signal(syscall.SIGTERM); err != nil {
+			s.cfg.Logger.Printf("SIGTERM failed for pid=%d: %v; escalating to SIGKILL", sess.pid, err)
+		} else {
+			select {
+			case <-sess.done:
+				return nil
+			case <-time.After(s.cfg.StopGrace):
+			}
 		}
 	}
 
-	_ = sess.signal(syscall.SIGKILL)
+	if err := sess.signal(syscall.SIGKILL); err != nil {
+		s.cfg.Logger.Printf("SIGKILL failed for pid=%d: %v", sess.pid, err)
+		return fmt.Errorf("failed to SIGKILL core pid %d: %w", sess.pid, err)
+	}
 	select {
 	case <-sess.done:
 		return nil

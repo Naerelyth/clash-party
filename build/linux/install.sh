@@ -108,10 +108,8 @@ for bin in \
 done
 
 if [[ "${EUID:-$(id -u)}" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
-    if [[ -f /etc/systemd/system/clash-party-helper.service ]] && grep -Fq "$app_dir/" /etc/systemd/system/clash-party-helper.service 2>/dev/null; then
-        if systemctl is-active --quiet clash-party-helper.service; then
-            systemctl restart clash-party-helper.service >/dev/null 2>&1 || true
-        fi
+    if [[ -f /etc/systemd/system/clash-party-helper.service ]] && [[ -x "$app_dir/resources/helper/clash-party-helper" ]] && grep -Fq "$app_dir/" /etc/systemd/system/clash-party-helper.service 2>/dev/null; then
+        "$app_dir/resources/helper/clash-party-helper" refresh-unit >/dev/null 2>&1 || true
     fi
 fi
 

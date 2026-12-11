@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	protocolVersion = 1
+	protocolVersion = 2
 	protocolHeader  = "X-Clash-Party-Helper-Protocol"
 	maxJSONBodySize = 16 * 1024
 )

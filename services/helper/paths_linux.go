@@ -230,6 +230,91 @@ func unlinkControllerSocket(runBaseDir string, ownerUID uint32, sessionID string
 	return nil
 }
 
+const maxReclaimDepth = 16
+
+func reclaimDirectoryOwnership(rootDir string, ownerUID, ownerGID uint32) {
+	if os.Geteuid() != 0 || ownerUID == 0 || rootDir == "" {
+		return
+	}
+	reclaimDirectoryTree(rootDir, ownerUID, ownerGID, func(fd int) error {
+		return syscall.Fchown(fd, int(ownerUID), int(ownerGID))
+	})
+}
+
+func reclaimDirectoryTree(rootDir string, ownerUID, ownerGID uint32, reclaimFD func(fd int) error) {
+	rootFD, err := syscall.Open(
+		rootDir,
+		syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC,
+		0,
+	)
+	if err != nil {
+		return
+	}
+	defer syscall.Close(rootFD)
+
+	var rootSt syscall.Stat_t
+	if err := syscall.Fstat(rootFD, &rootSt); err != nil {
+		return
+	}
+	if rootSt.Mode&syscall.S_IFMT != syscall.S_IFDIR || rootSt.Uid != ownerUID {
+		return
+	}
+	reclaimChildrenAt(rootFD, ownerUID, ownerGID, 0, reclaimFD)
+}
+
+func reclaimChildrenAt(dirFD int, ownerUID, ownerGID uint32, depth int, reclaimFD func(fd int) error) {
+	if depth >= maxReclaimDepth {
+		return
+	}
+	listFD, err := syscall.Openat(
+		dirFD,
+		".",
+		syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC,
+		0,
+	)
+	if err != nil {
+		return
+	}
+	dirFile := os.NewFile(uintptr(listFD), ".")
+	names, readErr := dirFile.Readdirnames(-1)
+	_ = dirFile.Close()
+	if readErr != nil && len(names) == 0 {
+		return
+	}
+
+	for _, name := range names {
+		if name == "" || name == "." || name == ".." {
+			continue
+		}
+		childFD, err := syscall.Openat(
+			dirFD,
+			name,
+			syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC,
+			0,
+		)
+		if err != nil {
+			continue
+		}
+		var st syscall.Stat_t
+		if err := syscall.Fstat(childFD, &st); err != nil {
+			_ = syscall.Close(childFD)
+			continue
+		}
+		switch st.Mode & syscall.S_IFMT {
+		case syscall.S_IFDIR:
+			if st.Uid != ownerUID || st.Gid != ownerGID {
+				_ = reclaimFD(childFD)
+			}
+			reclaimChildrenAt(childFD, ownerUID, ownerGID, depth+1, reclaimFD)
+		case syscall.S_IFREG:
+			if st.Nlink <= 1 && (st.Uid != ownerUID || st.Gid != ownerGID) {
+				_ = reclaimFD(childFD)
+			}
+		}
+		_ = syscall.Close(childFD)
+	}
+}
+
 func lookupUserAccount(uid uint32) (userAccount, error) {
 	uidStr := strconv.FormatUint(uint64(uid), 10)
 	if u, err := user.LookupId(uidStr); err == nil {

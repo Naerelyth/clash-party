@@ -249,7 +249,7 @@ func (hs *helperServer) handlePing(w http.ResponseWriter, _ *http.Request) {
 		Platform:          "linux",
 		OwnerUID:          hs.owner.UID,
 		OwnerGID:          hs.owner.GID,
-		Capabilities:      []string{"CAP_NET_ADMIN", "CAP_NET_BIND_SERVICE", "CAP_NET_RAW"},
+		Capabilities:      []string{"CAP_NET_ADMIN", "CAP_NET_BIND_SERVICE", "CAP_NET_RAW", "CAP_KILL", "CAP_DAC_OVERRIDE"},
 	})
 }
 

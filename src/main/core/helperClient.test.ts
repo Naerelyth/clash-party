@@ -46,7 +46,7 @@ describe('HelperClient and HelperCoreLauncher over real Unix domain socket', () 
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(
           JSON.stringify({
-            protocolVersion: 1,
+            protocolVersion: 2,
             helperVersion: '2.0.5',
             executablePath: '/opt/clash-party/resources/helper/clash-party-helper',
             executableDeleted,

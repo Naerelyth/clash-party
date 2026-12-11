@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -16,7 +17,7 @@ var version = "dev"
 
 func main() {
 	if len(os.Args) < 2 {
-		fatalf("usage: clash-party-helper <serve|install|uninstall|version>")
+		fatalf("usage: clash-party-helper <serve|install|refresh-unit|uninstall|version>")
 	}
 
 	switch os.Args[1] {
@@ -25,6 +26,10 @@ func main() {
 	case "install":
 		if err := runInstall(); err != nil {
 			fatalf("install failed: %v", err)
+		}
+	case "refresh-unit":
+		if err := runRefreshUnit(); err != nil {
+			fatalf("refresh-unit failed: %v", err)
 		}
 	case "uninstall":
 		if err := runUninstall(); err != nil {
@@ -68,6 +73,7 @@ func runServe(args []string) error {
 			return err
 		}
 	} else {
+		syscall.Umask(0o007)
 		rawUID := strings.TrimSpace(os.Getenv("CLASH_PARTY_HELPER_OWNER_UID"))
 		parsedUID, parseErr := strconv.ParseUint(rawUID, 10, 32)
 		if parseErr != nil || parsedUID == 0 {
@@ -107,7 +113,7 @@ func runServe(args []string) error {
 		return fmt.Errorf("helper executable verification failed: %w", err)
 	}
 
-	idleTimeout := 60 * time.Second
+	idleTimeout := 20 * time.Second
 	if rawIdle := strings.TrimSpace(os.Getenv("CLASH_PARTY_HELPER_IDLE_TIMEOUT")); rawIdle != "" {
 		if parsed, parseErr := time.ParseDuration(rawIdle); parseErr == nil {
 			idleTimeout = parsed
