@@ -18,8 +18,15 @@ const mocks = vi.hoisted(() => ({
   appExit: vi.fn(),
   disableSysProxySync: vi.fn(),
   helperIsReady: vi.fn(),
+  createWindow: vi.fn(),
   showMainWindow: vi.fn(),
-  webContentsSend: vi.fn()
+  webContentsSend: vi.fn(),
+  mainWindow: null as
+    | (EventEmitter & {
+        isDestroyed: () => boolean
+        webContents: EventEmitter & { send: ReturnType<typeof vi.fn> }
+      })
+    | null
 }))
 
 vi.mock('child_process', () => ({ execFile: mocks.execFile, spawn: mocks.spawn, exec: vi.fn() }))
@@ -38,10 +45,10 @@ vi.mock('electron', () => ({
   ipcMain: { emit: vi.fn() }
 }))
 vi.mock('../window', () => ({
-  mainWindow: {
-    isDestroyed: () => false,
-    webContents: { send: mocks.webContentsSend }
+  get mainWindow() {
+    return mocks.mainWindow
   },
+  createWindow: mocks.createWindow,
   showMainWindow: mocks.showMainWindow
 }))
 vi.mock('../sys/sysproxy', () => ({ disableSysProxySync: mocks.disableSysProxySync }))
@@ -92,8 +99,14 @@ beforeEach(() => {
   mocks.appExit.mockReset()
   mocks.disableSysProxySync.mockReset()
   mocks.helperIsReady.mockReset().mockResolvedValue(false)
+  mocks.createWindow.mockReset()
   mocks.showMainWindow.mockReset()
   mocks.webContentsSend.mockReset()
+  const webContents = Object.assign(new EventEmitter(), { send: mocks.webContentsSend })
+  mocks.mainWindow = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    webContents
+  })
 })
 
 afterEach(() => {
@@ -566,7 +579,7 @@ describe('LinuxElevation helpers and fallback chain', () => {
     const { isMountPointNosuid, parseGetcapCapabilities } = await import('./linuxElevation')
 
     const legacy = parseGetcapCapabilities(
-      '/opt/clash-party/resources/sidecar/mihomo = cap_net_bind_service,cap_net_admin,cap_net_raw+ep'
+      '/opt/a = b/mihomo = cap_net_bind_service,cap_net_admin,cap_net_raw+ep'
     )
     expect([...legacy].sort()).toEqual(['cap_net_admin', 'cap_net_bind_service', 'cap_net_raw'])
 
@@ -653,5 +666,66 @@ describe('LinuxElevation helpers and fallback chain', () => {
     } finally {
       setSudoPasswordPromptHandler(null)
     }
+  })
+
+  it('refuses uninstallTunService for untrusted helper paths and avoids waking helper in capability mode status', async () => {
+    setPlatform('linux')
+    const { getTunElevationStatus, uninstallTunService } = await import('./permissions')
+
+    // Non-root helper binary must never be executed as root on uninstall
+    mocks.lstat.mockResolvedValue({
+      isFile: () => true,
+      isDirectory: () => false,
+      isSymbolicLink: () => false,
+      uid: 1000,
+      mode: 0o100755
+    })
+    await expect(uninstallTunService()).rejects.toThrow('untrusted helper binary')
+    expect(mocks.execFile).not.toHaveBeenCalled()
+
+    // Capability mode (`mihomo-specific`) must not ping/wake the socket-activated helper
+    mocks.getAppConfig.mockResolvedValue({ core: 'mihomo-specific' })
+    mocks.execFile.mockImplementation((_f, _a, _o, cb) => cb(null, { stdout: '', stderr: '' }))
+    const status = await getTunElevationStatus()
+    expect(status.mode).toBe('capability')
+    expect(mocks.helperIsReady).not.toHaveBeenCalled()
+  })
+
+  it('recreates mainWindow in tray-only mode for default sudo prompt and cancels immediately on window close', async () => {
+    mocks.existsSync.mockImplementation((p: string) => p === '/usr/bin/sudo')
+    mocks.execFile.mockImplementation((file: string, _args, _opts, cb) => {
+      if (file === 'pkexec') {
+        cb(Object.assign(new Error('not found'), { code: 'ENOENT' }))
+        return
+      }
+      cb(Object.assign(new Error('password required'), { code: 1 }))
+    })
+
+    // Simulate tray-only mode where mainWindow was destroyed
+    mocks.mainWindow = null
+    let freshWin!: EventEmitter & {
+      isDestroyed: () => boolean
+      webContents: EventEmitter & { send: ReturnType<typeof vi.fn> }
+    }
+    mocks.createWindow.mockImplementation(async () => {
+      const webContents = Object.assign(new EventEmitter(), {
+        send: vi.fn(() => {
+          // User closes the window while prompt is displayed -> must settle immediately without 65s hang
+          setImmediate(() => freshWin.emit('closed'))
+        })
+      })
+      freshWin = Object.assign(new EventEmitter(), {
+        isDestroyed: () => false,
+        webContents
+      })
+      mocks.mainWindow = freshWin
+    })
+
+    const { ElevationCancelledError, runElevatedLinuxCommand } = await import('./linuxElevation')
+    await expect(runElevatedLinuxCommand(HELPER_PATH, ['install'])).rejects.toBeInstanceOf(
+      ElevationCancelledError
+    )
+    expect(mocks.createWindow).toHaveBeenCalledTimes(1)
+    expect(mocks.showMainWindow).toHaveBeenCalledTimes(1)
   })
 })

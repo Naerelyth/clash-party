@@ -4,7 +4,7 @@ import { existsSync } from 'fs'
 import { lstat, readFile, realpath } from 'fs/promises'
 import path from 'path'
 import { promisify } from 'util'
-import { mainWindow, showMainWindow } from '../window'
+import { createWindow, mainWindow, showMainWindow } from '../window'
 
 const execFilePromise = promisify(execFile)
 
@@ -43,25 +43,49 @@ export function submitSudoPassword(requestId: string, password: string | null): 
   return true
 }
 
-function defaultSudoPasswordPrompt(request: SudoPasswordPromptRequest): Promise<string | null> {
+async function defaultSudoPasswordPrompt(
+  request: SudoPasswordPromptRequest
+): Promise<string | null> {
   if (!mainWindow || mainWindow.isDestroyed()) {
-    return Promise.resolve(null)
+    try {
+      await createWindow()
+    } catch {
+      return null
+    }
+  }
+  const win = mainWindow
+  if (!win || win.isDestroyed()) {
+    return null
   }
   showMainWindow()
 
   return new Promise<string | null>((resolve) => {
-    const timer = setTimeout(() => {
-      if (pendingSudoPrompts.delete(request.requestId)) {
-        resolve(null)
+    const cleanup = (): void => {
+      clearTimeout(timer)
+      win.off('closed', onWindowGone)
+      if (!win.isDestroyed()) {
+        win.webContents.off('render-process-gone', onWindowGone)
       }
+    }
+
+    const settle = (password: string | null): void => {
+      pendingSudoPrompts.delete(request.requestId)
+      cleanup()
+      resolve(password)
+    }
+
+    const onWindowGone = (): void => {
+      settle(null)
+    }
+
+    const timer = setTimeout(() => {
+      settle(null)
     }, SUDO_TIMEOUT_MS + 5000)
 
-    pendingSudoPrompts.set(request.requestId, (password) => {
-      clearTimeout(timer)
-      resolve(password)
-    })
-
-    mainWindow?.webContents.send('sudoPasswordPrompt', request)
+    pendingSudoPrompts.set(request.requestId, settle)
+    win.once('closed', onWindowGone)
+    win.webContents.once('render-process-gone', onWindowGone)
+    win.webContents.send('sudoPasswordPrompt', request)
   })
 }
 
@@ -100,13 +124,22 @@ function runSudoWithPassword(
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     const proc = spawn(sudoBin, ['-S', '-p', '', '--', command, ...args], {
-      stdio: ['pipe', 'pipe', 'pipe']
+      stdio: ['pipe', 'ignore', 'pipe']
     })
 
     let stderr = ''
+    let settled = false
+    const finish = (err?: Error): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (err) reject(err)
+      else resolve()
+    }
+
     const timer = setTimeout(() => {
       proc.kill('SIGKILL')
-      reject(new Error(`sudo timed out after ${SUDO_TIMEOUT_MS}ms`))
+      finish(new Error(`sudo timed out after ${SUDO_TIMEOUT_MS}ms`))
     }, SUDO_TIMEOUT_MS)
 
     proc.stdin.on('error', () => {})
@@ -114,18 +147,14 @@ function runSudoWithPassword(
       stderr += chunk.toString()
     })
 
-    proc.once('error', (err) => {
-      clearTimeout(timer)
-      reject(err)
-    })
+    proc.once('error', (err) => finish(err))
 
     proc.once('close', (code) => {
-      clearTimeout(timer)
       if (code === 0) {
-        resolve()
+        finish()
         return
       }
-      reject(new Error(stderr.trim() || `sudo exited with code ${code ?? 'unknown'}`))
+      finish(new Error(stderr.trim() || `sudo exited with code ${code ?? 'unknown'}`))
     })
 
     proc.stdin.write(`${password}\n`)
@@ -185,7 +214,7 @@ export function parseGetcapCapabilities(output: string): Set<string> {
 
   // Supports both `libcap < 2.41` (`/path/to/bin = cap_a,cap_b+ep`)
   // and `libcap >= 2.41` (`/path/to/bin cap_a,cap_b=ep`).
-  const eqSplit = trimmed.indexOf(' = ')
+  const eqSplit = trimmed.lastIndexOf(' = ')
   let specPart = ''
   if (eqSplit >= 0) {
     specPart = trimmed.slice(eqSplit + 3).trim()

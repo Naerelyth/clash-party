@@ -409,21 +409,24 @@ export async function getTunElevationStatus(): Promise<TunElevationStatus> {
 
   if (process.platform === 'linux') {
     const helperPath = linuxHelperPath()
-    const [{ mode, reason }, helperReady] = await Promise.all([
-      resolveLinuxTunMode(core, corePath),
-      defaultHelperClient.isReady(helperPath)
-    ])
-    const serviceInstalled =
-      helperReady || existsSync('/etc/systemd/system/clash-party-helper.socket')
+    const { mode, reason } = await resolveLinuxTunMode(core, corePath)
     if (mode === 'service') {
+      const helperReady = await defaultHelperClient.isReady(helperPath)
       return {
         platform: 'linux',
         core,
         mode: 'service',
         authorized: helperReady,
-        serviceInstalled
+        serviceInstalled: helperReady || existsSync('/etc/systemd/system/clash-party-helper.socket')
       }
     }
+
+    // Outside `service` mode, never wake the root helper via socket activation;
+    // only offer service uninstallation if the socket exists AND our helper binary is root-owned secure.
+    const serviceInstalled =
+      existsSync('/etc/systemd/system/clash-party-helper.socket') &&
+      (await isRootOwnedSecureBinary(helperPath))
+
     if (mode === 'capability') {
       const authorized = await hasCoreCapabilities(corePath)
       return {
@@ -449,7 +452,11 @@ export async function getTunElevationStatus(): Promise<TunElevationStatus> {
 
 export async function uninstallTunService(): Promise<void> {
   if (process.platform !== 'linux') return
-  await runElevatedLinuxCommand(linuxHelperPath(), ['uninstall'])
+  const helperPath = linuxHelperPath()
+  if (!(await isRootOwnedSecureBinary(helperPath))) {
+    throw new Error('Cannot uninstall TUN service from an untrusted helper binary path')
+  }
+  await runElevatedLinuxCommand(helperPath, ['uninstall'])
 }
 
 export async function restartAsAdmin(forTun: boolean = true): Promise<void> {
