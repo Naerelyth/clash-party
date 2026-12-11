@@ -12,3 +12,23 @@ post_install() {
     note "Custom flags should be put directly in: ~/.config/mihomo-party-flags.conf"
     note "The launcher is called: 'mihomo-party'"
 }
+
+post_upgrade() {
+    if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet clash-party-helper.service; then
+        systemctl restart clash-party-helper.service 2>/dev/null || true
+    fi
+}
+
+post_remove() {
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl disable --now clash-party-helper.socket clash-party-helper.service 2>/dev/null || true
+    fi
+    rm -f /etc/systemd/system/clash-party-helper.socket \
+          /etc/systemd/system/clash-party-helper.service
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload 2>/dev/null || true
+        systemctl reset-failed clash-party-helper.socket clash-party-helper.service 2>/dev/null || true
+    fi
+    rm -f /run/clash-party/helper.sock
+    rmdir /run/clash-party 2>/dev/null || true
+}

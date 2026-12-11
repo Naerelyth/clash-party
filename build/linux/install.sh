@@ -46,6 +46,23 @@ desktop_file="$prefix/share/applications/mihomo-party.desktop"
 icon_file="$prefix/share/icons/hicolor/512x512/apps/mihomo-party.png"
 
 if [[ "$uninstall" == true ]]; then
+    if [[ -f /etc/systemd/system/clash-party-helper.service ]] && grep -Fq "$app_dir/" /etc/systemd/system/clash-party-helper.service 2>/dev/null; then
+        if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+            if command -v systemctl >/dev/null 2>&1; then
+                systemctl disable --now clash-party-helper.socket clash-party-helper.service >/dev/null 2>&1 || true
+            fi
+            rm -f /etc/systemd/system/clash-party-helper.socket \
+                  /etc/systemd/system/clash-party-helper.service
+            if command -v systemctl >/dev/null 2>&1; then
+                systemctl daemon-reload >/dev/null 2>&1 || true
+                systemctl reset-failed clash-party-helper.socket clash-party-helper.service >/dev/null 2>&1 || true
+            fi
+            rm -f /run/clash-party/helper.sock
+            rmdir /run/clash-party >/dev/null 2>&1 || true
+        else
+            echo "Note: clash-party-helper systemd units still reference $app_dir. Remove them as root if no longer needed." >&2
+        fi
+    fi
     rm -f "$bin_dir/mihomo-party" "$desktop_file" "$icon_file"
     rm -rf "$app_dir"
     if command -v update-desktop-database >/dev/null 2>&1; then
@@ -65,6 +82,28 @@ rm -rf "$app_dir"
 mkdir -p "$(dirname "$app_dir")"
 mv "$staging_dir" "$app_dir"
 trap - EXIT
+
+for dir in "$app_dir" "$app_dir/resources" "$app_dir/resources/sidecar" "$app_dir/resources/helper"; do
+    [[ -d "$dir" ]] && chmod 0755 "$dir"
+done
+for bin in \
+    "$app_dir/resources/sidecar/mihomo" \
+    "$app_dir/resources/sidecar/mihomo-alpha" \
+    "$app_dir/resources/sidecar/mihomo-smart" \
+    "$app_dir/resources/helper/clash-party-helper"; do
+    if [[ -f "$bin" ]]; then
+        chmod a-s "$bin"
+        chmod 0755 "$bin"
+    fi
+done
+
+if [[ "${EUID:-$(id -u)}" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
+    if [[ -f /etc/systemd/system/clash-party-helper.service ]] && grep -Fq "$app_dir/" /etc/systemd/system/clash-party-helper.service 2>/dev/null; then
+        if systemctl is-active --quiet clash-party-helper.service; then
+            systemctl restart clash-party-helper.service >/dev/null 2>&1 || true
+        fi
+    fi
+fi
 
 ln -sfn "$app_dir/mihomo-party" "$bin_dir/mihomo-party"
 install -m 644 "$app_dir/icon.png" "$icon_file"
