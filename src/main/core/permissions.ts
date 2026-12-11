@@ -17,6 +17,7 @@ import {
   specificCoreDir
 } from '../utils/dirs'
 import { managerLogger } from '../utils/logger'
+import { mainWindow } from '../window'
 import { checkAdminPrivileges } from './admin'
 import { defaultHelperClient, type BundledHelperCoreName } from './helperClient'
 import {
@@ -599,7 +600,6 @@ export async function validateTunPermissionsOnStartup(
     )
     await patchControledMihomoConfig({ tun: { enable: false } })
 
-    const { mainWindow } = await import('../index')
     mainWindow?.webContents.send('controledMihomoConfigUpdated')
     ipcMain.emit('updateTrayMenu')
 
@@ -628,7 +628,6 @@ export async function checkAdminRestartForTun(restartCore: () => Promise<void>):
 
           managerLogger.info('TUN mode auto-enabled after admin restart')
 
-          const { mainWindow } = await import('../index')
           mainWindow?.webContents.send('controledMihomoConfigUpdated')
           ipcMain.emit('updateTrayMenu')
         } else {

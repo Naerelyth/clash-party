@@ -27,8 +27,32 @@ const h = vi.hoisted(() => ({
   dismissNotification: vi.fn(),
   waitForMihomoLogsConnected: vi.fn(),
   emit: vi.fn(),
-  warn: vi.fn()
+  warn: vi.fn(),
+  existsSync: vi.fn<(p: string) => boolean>(),
+  resolveLinuxTunMode: vi.fn(),
+  validateTunPermissionsOnStartup: vi.fn(),
+  hasCoreCapabilities: vi.fn(),
+  safeShowErrorBox: vi.fn(),
+  helperClient: {
+    socketPath: '/run/clash-party/helper.sock',
+    ping: vi.fn(),
+    isReady: vi.fn(),
+    status: vi.fn(),
+    start: vi.fn(),
+    stop: vi.fn(),
+    detach: vi.fn(),
+    attach: vi.fn(),
+    streamEvents: vi.fn()
+  }
 }))
+
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>()
+  return {
+    ...actual,
+    existsSync: (p: string) => h.existsSync(p)
+  }
+})
 
 vi.mock('chokidar', () => ({ default: {} }))
 vi.mock('electron', () => ({
@@ -50,12 +74,15 @@ vi.mock('../config', () => ({
 vi.mock('../utils/dirs', () => ({
   dataDir: () => '/test/data',
   coreLogPath: () => '/test/log/core.log',
+  linuxHelperPath: () => '/test/helper/clash-party-helper',
   mihomoCoreDir: () => '/test/core',
-  mihomoCorePath: () => '/test/core/mihomo',
+  mihomoCorePath: (core = 'mihomo') =>
+    core === 'mihomo-specific' ? '/test/specific/mihomo-specific' : `/test/core/${core}`,
   mihomoProfileWorkDir: (id: string) => `/test/work/${id}`,
   mihomoTestDir: () => '/test/check',
   mihomoWorkConfigPath: (id: string) => `/test/work/${id}/config.yaml`,
-  mihomoWorkDir: () => '/test/work'
+  mihomoWorkDir: () => '/test/work',
+  specificCoreDir: () => '/test/specific'
 }))
 vi.mock('../resolve/gistApi', () => ({
   uploadRuntimeConfigIfChanged: h.uploadRuntimeConfigIfChanged
@@ -64,7 +91,7 @@ vi.mock('../resolve/trafficMonitor', () => ({}))
 vi.mock('../sys/sysproxy', () => ({}))
 vi.mock('../utils/init', () => ({
   ensureRuntimeFiles: h.ensureRuntimeFiles,
-  safeShowErrorBox: vi.fn()
+  safeShowErrorBox: h.safeShowErrorBox
 }))
 vi.mock('../utils/age', () => ({ parseAgeSecretKeys: () => [] }))
 vi.mock('../../shared/i18n', () => ({ default: { t: (key: string) => key } }))
@@ -95,10 +122,22 @@ vi.mock('./mihomoApi', () => ({
 vi.mock('./factory', () => ({ generateProfile: h.generateProfile }))
 vi.mock('./dnsOverrideGuard', () => ({ syncControlDnsAfterApply: h.syncControlDnsAfterApply }))
 vi.mock('./smartModel', () => ({ syncSmartModelToTestDir: vi.fn() }))
+vi.mock('./helperClient', () => ({
+  LINUX_HELPER_SOCKET_PATH: '/run/clash-party/helper.sock',
+  defaultHelperClient: h.helperClient
+}))
+vi.mock('./linuxElevation', () => ({
+  hasCoreCapabilities: h.hasCoreCapabilities,
+  isElevationCancelledError: vi.fn(() => false),
+  submitSudoPassword: vi.fn()
+}))
 vi.mock('./permissions', () => ({
   setStopCoreBeforeAdminRestart: vi.fn(),
   checkAdminRestartForTun: vi.fn(),
-  getSessionAdminStatus: () => false
+  getSessionAdminStatus: () => false,
+  isBundledHelperCore: (core: string) => ['mihomo', 'mihomo-alpha', 'mihomo-smart'].includes(core),
+  resolveLinuxTunMode: h.resolveLinuxTunMode,
+  validateTunPermissionsOnStartup: h.validateTunPermissionsOnStartup
 }))
 vi.mock('./process', () => ({
   cleanupSocketFile: h.cleanupSocketFile,
@@ -173,6 +212,19 @@ beforeEach(() => {
   h.showNotification.mockReset()
   h.dismissNotification.mockReset()
   h.waitForMihomoLogsConnected.mockReset().mockResolvedValue(true)
+  h.existsSync.mockReset().mockReturnValue(false)
+  h.resolveLinuxTunMode.mockReset().mockResolvedValue({ mode: 'capability' })
+  h.validateTunPermissionsOnStartup.mockReset().mockResolvedValue(undefined)
+  h.hasCoreCapabilities.mockReset().mockResolvedValue(false)
+  h.safeShowErrorBox.mockReset()
+  h.helperClient.ping.mockReset()
+  h.helperClient.isReady.mockReset().mockResolvedValue(false)
+  h.helperClient.status.mockReset().mockResolvedValue({ state: 'idle' })
+  h.helperClient.start.mockReset()
+  h.helperClient.stop.mockReset().mockResolvedValue({ stopped: true })
+  h.helperClient.detach.mockReset().mockResolvedValue(undefined)
+  h.helperClient.attach.mockReset()
+  h.helperClient.streamEvents.mockReset().mockReturnValue(() => {})
   vi.mocked(parseTailscaleLog).mockClear()
   h.getAppConfig.mockReset().mockResolvedValue({
     core: 'mihomo',
@@ -633,5 +685,181 @@ describe('startup log state machine and Tailscale/TUN observer integration', () 
     await stopCore()
     await expect(startPromises[0]).resolves.toBeUndefined()
     expect(h.patchMihomoConfig).not.toHaveBeenCalled()
+  })
+})
+
+describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () => {
+  const originalPlatform = process.platform
+
+  beforeEach(() => {
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+  })
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+  })
+
+  it('launches bundled cores via Helper in service mode, coerces post-up to log readiness, and detaches in-place on keepCoreAlive', async () => {
+    h.getAppConfig.mockResolvedValue({
+      core: 'mihomo',
+      autoSetDNS: true,
+      diffWorkDir: false,
+      mihomoCpuPriority: 'PRIORITY_NORMAL',
+      coreStartupMode: 'post-up',
+      testProfileOnStart: false
+    })
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'info', tun: { enable: false } })
+    h.resolveLinuxTunMode.mockResolvedValue({ mode: 'service' })
+    h.helperClient.isReady.mockResolvedValue(true)
+
+    let emitHelperEvent!: (ev: {
+      seq: number
+      ts: number
+      type: 'stdout' | 'stderr' | 'exit'
+      line?: string
+    }) => void
+    let streamAborted = false
+    h.helperClient.start.mockImplementation(async ({ sessionId }) => ({
+      sessionId,
+      pid: 4242,
+      controller: { type: 'unix', socketPath: '/run/clash-party/core-1000/mihomo-1.sock' }
+    }))
+    h.helperClient.streamEvents.mockImplementation((_sid, { onEvent }) => {
+      emitHelperEvent = onEvent
+      return () => {
+        streamAborted = true
+      }
+    })
+
+    const { getMihomoControllerEndpoint, keepCoreAlive, needsCoreRestartForTun, startCore } =
+      await import('./manager')
+
+    const readyPromise = startCore()
+    await vi.waitFor(() => expect(h.helperClient.streamEvents).toHaveBeenCalledTimes(1))
+    expect(h.spawn).not.toHaveBeenCalled()
+
+    emitHelperEvent({
+      seq: 1,
+      ts: Date.now(),
+      type: 'stdout',
+      line: 'RESTful API unix listening at /run/clash-party/core-1000/mihomo-1.sock'
+    })
+    emitHelperEvent({
+      seq: 2,
+      ts: Date.now(),
+      type: 'stdout',
+      line: 'Start initial compatible provider default'
+    })
+
+    const startPromises = await readyPromise
+    await startPromises[0]
+
+    expect(getMihomoControllerEndpoint()).toEqual({
+      type: 'unix',
+      socketPath: '/run/clash-party/core-1000/mihomo-1.sock'
+    })
+    await expect(needsCoreRestartForTun()).resolves.toBe(false)
+
+    // Detach failure keeps active lease alive instead of orphaning streams
+    h.helperClient.detach.mockRejectedValueOnce(new Error('detach failed'))
+    await expect(keepCoreAlive()).resolves.toBe(false)
+    expect(h.safeShowErrorBox).toHaveBeenCalledTimes(1)
+    expect(streamAborted).toBe(false)
+
+    // In-place detach succeeds without spawning a detached DirectCoreLauncher
+    await expect(keepCoreAlive()).resolves.toBe(true)
+    expect(h.helperClient.detach).toHaveBeenCalledTimes(2)
+    expect(streamAborted).toBe(true)
+    expect(h.spawn).not.toHaveBeenCalled()
+  })
+
+  it('re-attaches a matching running_detached Helper session on startup and stops a mismatched one', async () => {
+    h.existsSync.mockImplementation((p) => p === '/run/clash-party/helper.sock')
+    h.resolveLinuxTunMode.mockResolvedValue({ mode: 'service' })
+    h.helperClient.isReady.mockResolvedValue(true)
+    h.helperClient.status.mockResolvedValue({
+      state: 'running_detached',
+      session: {
+        sessionId: 'detached-session-1',
+        coreName: 'mihomo',
+        pid: 5150,
+        startedAt: '2026-12-12T00:00:00Z',
+        controller: { type: 'unix', socketPath: '/run/clash-party/core-1000/detached.sock' }
+      }
+    })
+    h.helperClient.attach.mockResolvedValue({
+      sessionId: 'detached-session-1',
+      pid: 5150,
+      controller: { type: 'unix', socketPath: '/run/clash-party/core-1000/detached.sock' },
+      state: 'running_attached',
+      lastSeq: 12
+    })
+
+    const { getMihomoControllerEndpoint, startCoreForStartup, stopCore } = await import('./manager')
+    const startPromises = await startCoreForStartup()
+    await startPromises[0]
+
+    expect(h.validateTunPermissionsOnStartup).toHaveBeenCalledTimes(1)
+    expect(h.helperClient.attach).toHaveBeenCalledWith('detached-session-1')
+    expect(h.helperClient.start).not.toHaveBeenCalled()
+    expect(h.generateProfile).toHaveBeenCalledWith(undefined, { ensureStartupLogLevel: false })
+    expect(h.helperClient.streamEvents).toHaveBeenCalledWith(
+      'detached-session-1',
+      expect.objectContaining({ after: 12 })
+    )
+    expect(getMihomoControllerEndpoint()).toEqual({
+      type: 'unix',
+      socketPath: '/run/clash-party/core-1000/detached.sock'
+    })
+
+    await stopCore()
+    expect(h.helperClient.stop).toHaveBeenCalledWith('detached-session-1', false, 3000)
+
+    // Mismatched core (user switched to mihomo-specific) stops detached session and spawns direct core
+    h.helperClient.stop.mockClear()
+    h.getAppConfig.mockResolvedValue({
+      core: 'mihomo-specific',
+      autoSetDNS: true,
+      diffWorkDir: false,
+      mihomoCpuPriority: 'PRIORITY_NORMAL',
+      coreStartupMode: 'log',
+      testProfileOnStart: false
+    })
+    h.resolveLinuxTunMode.mockResolvedValue({ mode: 'capability' })
+
+    const mismatchReady = startCoreForStartup()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+    expect(h.helperClient.stop).toHaveBeenCalledWith('detached-session-1')
+    emitApiReady(coreProcs[0])
+    await mismatchReady
+    await stopCore()
+  })
+
+  it('reports needsCoreRestartForTun when direct core lacks newly granted helper or setcap privileges', async () => {
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'info', tun: { enable: false } })
+    h.resolveLinuxTunMode.mockResolvedValue({ mode: 'capability' })
+    h.hasCoreCapabilities.mockResolvedValue(false)
+
+    const { needsCoreRestartForTun, restartCore, startCore, stopCore } = await import('./manager')
+    const ready = startCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+    emitApiReady(coreProcs[0])
+    await ready
+
+    // Unprivileged direct core needs restart if setcap is granted or service mode becomes active
+    await expect(needsCoreRestartForTun()).resolves.toBe(true)
+
+    h.resolveLinuxTunMode.mockResolvedValueOnce({ mode: 'service' })
+    await expect(needsCoreRestartForTun()).resolves.toBe(true)
+
+    // After restarting with setcap present, hot-patching TUN no longer needs a restart
+    h.hasCoreCapabilities.mockResolvedValue(true)
+    const restarted = restartCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(2))
+    emitApiReady(coreProcs[1])
+    await restarted
+
+    await expect(needsCoreRestartForTun()).resolves.toBe(false)
+    await stopCore()
   })
 })

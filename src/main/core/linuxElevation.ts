@@ -21,6 +21,15 @@ export class ElevationCancelledError extends Error {
   }
 }
 
+export function isElevationCancelledError(error: unknown): boolean {
+  return (
+    error instanceof ElevationCancelledError ||
+    (error instanceof Error &&
+      (error.name === 'ElevationCancelledError' ||
+        error.message.includes('Authentication cancelled')))
+  )
+}
+
 export interface SudoPasswordPromptRequest {
   requestId: string
   command: string

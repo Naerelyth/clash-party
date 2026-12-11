@@ -75,12 +75,15 @@ const TunSwitcher: React.FC<Props> = (props) => {
             try {
               await window.electron.ipcRenderer.invoke('requestTunPermissions')
             } catch (error) {
-              console.warn('Permission grant failed:', error)
-              await window.electron.ipcRenderer.invoke(
-                'showErrorDialog',
-                t('tun.permissions.failed'),
-                String(error)
-              )
+              const message = String(error)
+              if (!message.includes('Authentication cancelled')) {
+                console.warn('Permission grant failed:', error)
+                await window.electron.ipcRenderer.invoke(
+                  'showErrorDialog',
+                  t('tun.permissions.failed'),
+                  message
+                )
+              }
               updateTrayIconImmediate(sysProxyEnabled, false)
               return
             }

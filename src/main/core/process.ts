@@ -12,7 +12,12 @@ const execFilePromise = promisify(execFile)
 // 常量
 const CORE_READY_MAX_RETRIES = 30
 const CORE_READY_RETRY_INTERVAL_MS = 100
-const windowsCoreExecutables = ['mihomo.exe', 'mihomo-alpha.exe', 'mihomo-smart.exe']
+const windowsCoreExecutables = [
+  'mihomo.exe',
+  'mihomo-alpha.exe',
+  'mihomo-smart.exe',
+  'mihomo-specific.exe'
+]
 
 export async function cleanupSocketFile(): Promise<void> {
   if (process.platform === 'win32') {

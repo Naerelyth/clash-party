@@ -25,6 +25,7 @@ import {
   clearTailscaleAuthNotifications,
   getMihomoControllerEndpoint,
   hasCoreProcess,
+  needsCoreRestartForTun,
   restartCore
 } from './manager'
 import { startProxyProviderWatcher } from './providerWatcher'
@@ -260,6 +261,10 @@ export const patchMihomoConfig = async (patch: Partial<IMihomoConfig>): Promise<
   if (!hasCoreProcess() && app.isReady()) {
     mihomoApiLogger.warn('Core is not running, restarting core before config patch')
     await restartCore()
+  } else if (patch.tun?.enable === true && app.isReady() && (await needsCoreRestartForTun())) {
+    mihomoApiLogger.info('Restarting core to apply newly granted TUN privileges')
+    await restartCore()
+    return
   }
 
   try {
