@@ -533,6 +533,7 @@
   "tun.error.tunStartFailed": "Не удалось запустить интерфейс TUN, он был отключён",
   "tun.error.linuxNosuidUnsupported": "Бинарный файл ядра находится на разделе с флагом nosuid, где файловые привилегии (setcap) не действуют.",
   "tun.linux.modeTitle": "Режим привилегий",
+  "tun.linux.authTitle": "Управление привилегиями",
   "tun.linux.modeService": "Служба systemd",
   "tun.linux.modeCapability": "Привилегии файла (setcap)",
   "tun.linux.unsupportedNosuid": "Не поддерживается (раздел nosuid)",

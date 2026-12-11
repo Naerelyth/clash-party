@@ -203,8 +203,14 @@ const Tun: React.FC = () => {
               </div>
             </SettingItem>
           )}
-          {platform !== 'win32' && (
-            <SettingItem title={t('tun.core.title')} divider>
+          {(platform === 'darwin' ||
+            (platform === 'linux' &&
+              elevationStatus &&
+              elevationStatus.mode !== 'unsupported')) && (
+            <SettingItem
+              title={platform === 'linux' ? t('tun.linux.authTitle') : t('tun.core.title')}
+              divider
+            >
               <div className="flex items-center gap-2">
                 {platform === 'linux' &&
                   elevationStatus?.mode === 'service' &&
@@ -260,39 +266,35 @@ const Tun: React.FC = () => {
                       {t('tun.linux.revokePermissions')}
                     </Button>
                   )}
-                <Button
-                  size="sm"
-                  color="primary"
-                  isDisabled={
-                    authorizing ||
-                    uninstalling ||
-                    (platform === 'linux' &&
-                      (elevationStatus?.mode === 'unsupported' ||
-                        Boolean(elevationStatus?.authorized)))
-                  }
-                  isLoading={authorizing}
-                  onPress={async () => {
-                    setAuthorizing(true)
-                    try {
-                      await grantTunPermissions()
-                      new Notification(t('tun.notifications.coreAuthSuccess'))
-                      await restartCore()
-                    } catch (e) {
-                      if (!String(e).includes('Authentication cancelled')) {
-                        showErrorSync(e, t('common.error.coreAuthFailed'))
+                {(platform !== 'linux' || !elevationStatus?.authorized) && (
+                  <Button
+                    size="sm"
+                    color="primary"
+                    isDisabled={authorizing || uninstalling}
+                    isLoading={authorizing}
+                    onPress={async () => {
+                      setAuthorizing(true)
+                      try {
+                        await grantTunPermissions()
+                        new Notification(t('tun.notifications.coreAuthSuccess'))
+                        await restartCore()
+                      } catch (e) {
+                        if (!String(e).includes('Authentication cancelled')) {
+                          showErrorSync(e, t('common.error.coreAuthFailed'))
+                        }
+                      } finally {
+                        setAuthorizing(false)
+                        await refreshElevationStatus()
                       }
-                    } finally {
-                      setAuthorizing(false)
-                      await refreshElevationStatus()
-                    }
-                  }}
-                >
-                  {platform === 'linux' &&
-                  elevationStatus?.mode === 'service' &&
-                  !elevationStatus.serviceInstalled
-                    ? t('tun.linux.installService')
-                    : t('tun.core.auth')}
-                </Button>
+                    }}
+                  >
+                    {platform === 'linux' &&
+                    elevationStatus?.mode === 'service' &&
+                    !elevationStatus.serviceInstalled
+                      ? t('tun.linux.installService')
+                      : t('tun.core.auth')}
+                  </Button>
+                )}
               </div>
             </SettingItem>
           )}

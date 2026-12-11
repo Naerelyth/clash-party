@@ -579,6 +579,7 @@
   "tun.error.tunStartFailed": "虚拟网卡启动失败，已自动关闭",
   "tun.error.linuxNosuidUnsupported": "当前内核所在分区挂载了 nosuid，文件能力 (setcap) 无法生效",
   "tun.linux.modeTitle": "提权模式",
+  "tun.linux.authTitle": "权限管理",
   "tun.linux.modeService": "systemd 服务",
   "tun.linux.modeCapability": "文件能力 (setcap)",
   "tun.linux.unsupportedNosuid": "不支持 (nosuid 挂载分区)",

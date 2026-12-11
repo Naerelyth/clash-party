@@ -579,6 +579,7 @@
   "tun.error.tunStartFailed": "虛擬網卡啟動失敗，已自動關閉",
   "tun.error.linuxNosuidUnsupported": "目前核心所在分割區掛載了 nosuid，檔案能力 (setcap) 無法生效",
   "tun.linux.modeTitle": "提權模式",
+  "tun.linux.authTitle": "權限管理",
   "tun.linux.modeService": "systemd 服務",
   "tun.linux.modeCapability": "檔案能力 (setcap)",
   "tun.linux.unsupportedNosuid": "不支援 (nosuid 掛載分割區)",

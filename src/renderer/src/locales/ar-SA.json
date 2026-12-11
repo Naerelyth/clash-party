@@ -575,6 +575,7 @@
   "tun.error.tunStartFailed": "فشل تشغيل واجهة TUN، وقد تم إيقافها",
   "tun.error.linuxNosuidUnsupported": "ملف النواة موجود على قسم محمّل بخيار nosuid حيث لا تعمل صلاحيات الملفات (setcap).",
   "tun.linux.modeTitle": "وضع الصلاحيات",
+  "tun.linux.authTitle": "إدارة الصلاحيات",
   "tun.linux.modeService": "خدمة systemd",
   "tun.linux.modeCapability": "قدرات الملف (setcap)",
   "tun.linux.unsupportedNosuid": "غير مدعوم (قسم nosuid)",

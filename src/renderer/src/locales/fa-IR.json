@@ -531,6 +531,7 @@
   "tun.error.tunStartFailed": "راه‌اندازی رابط TUN ناموفق بود و خاموش شد",
   "tun.error.linuxNosuidUnsupported": "فایل اجرایی هسته روی پارتیشن nosuid قرار دارد و قابلیت‌های فایل (setcap) در آن اعمال نمی‌شود.",
   "tun.linux.modeTitle": "حالت ارتقای دسترسی",
+  "tun.linux.authTitle": "مدیریت مجوز",
   "tun.linux.modeService": "سرویس systemd",
   "tun.linux.modeCapability": "قابلیت‌های فایل (setcap)",
   "tun.linux.unsupportedNosuid": "پشتیبانی نمی‌شود (پارتیشن nosuid)",
