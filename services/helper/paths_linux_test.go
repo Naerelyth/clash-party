@@ -155,6 +155,38 @@ func TestVerifyTrustedBinaryAndResolveBundledCore(t *testing.T) {
 	if httpErr != nil || resolvedSpecific != wantSpecific {
 		t.Fatalf("expected resolved blessed specific core %q, got %q err=%v", wantSpecific, resolvedSpecific, httpErr)
 	}
+
+	// Staged binary must have a distinct inode (never hardlinked) and remain immutable when user mutates source in place
+	_, srcStat, err := lstatSys(validELF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, dstStat, err := lstatSys(wantSpecific)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srcStat.Ino == dstStat.Ino {
+		t.Fatalf("expected distinct inodes for source and staged core, both got %d", srcStat.Ino)
+	}
+	mutFile, err := os.OpenFile(validELF, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mutFile.WriteAt([]byte("MUTATED!"), 0); err != nil {
+		_ = mutFile.Close()
+		t.Fatal(err)
+	}
+	if err := mutFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stagedBytes, err := os.ReadFile(wantSpecific)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stagedBytes, elfPayload) {
+		t.Fatalf("staged binary changed after in-place source mutation: got %q, want %q", stagedBytes, elfPayload)
+	}
+
 	cleanupBlessedCores(stateDir)
 	if _, err := os.Lstat(stateDir); !os.IsNotExist(err) {
 		t.Fatalf("expected stateDir %q cleaned up, got err=%v", stateDir, err)
@@ -356,5 +388,70 @@ func TestReclaimDirectoryTreeSkipsSymlinksHardlinksAndSpecialFiles(t *testing.T)
 	}
 	if len(reclaimedInodes) != 3 {
 		t.Fatalf("expected exactly 3 reclaimed inodes, got %d", len(reclaimedInodes))
+	}
+}
+
+func TestStageCoreDataCloneAndFallback(t *testing.T) {
+	dir := t.TempDir()
+	elfPayload := append([]byte{0x7f, 'E', 'L', 'F'}, []byte("reflink-or-fallback-core-payload")...)
+	srcPath := filepath.Join(dir, "src-core")
+	if err := os.WriteFile(srcPath, elfPayload, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.Open(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+
+	// Fallback path when FICLONE returns EOPNOTSUPP or EXDEV (even after partial dirty dst bytes)
+	for _, cloneErr := range []error{syscall.EOPNOTSUPP, syscall.EXDEV} {
+		dst, err := os.CreateTemp(dir, "dst-fallback-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = stageCoreData(dst, src, int64(len(elfPayload)), func(dstFD, _ int) error {
+			_, _ = syscall.Write(dstFD, []byte("dirty"))
+			return cloneErr
+		})
+		_ = dst.Close()
+		if err != nil {
+			t.Fatalf("expected clean fallback on %v, got %v", cloneErr, err)
+		}
+		got, err := os.ReadFile(dst.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, elfPayload) {
+			t.Fatalf("unexpected fallback payload: got %q, want %q", got, elfPayload)
+		}
+	}
+
+	// Post-clone verification must reject concurrent size change or corrupted ELF header
+	dstBadSize, err := os.CreateTemp(dir, "dst-badsize-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = stageCoreData(dstBadSize, src, int64(len(elfPayload)), func(dstFD, _ int) error {
+		_, writeErr := syscall.Write(dstFD, elfPayload[:len(elfPayload)-1])
+		return writeErr
+	})
+	_ = dstBadSize.Close()
+	if err == nil || !strings.Contains(err.Error(), "size changed") {
+		t.Fatalf("expected post-clone size mismatch rejection, got %v", err)
+	}
+
+	dstBadMagic, err := os.CreateTemp(dir, "dst-badmagic-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	corrupted := append([]byte("NOPE"), elfPayload[4:]...)
+	err = stageCoreData(dstBadMagic, src, int64(len(corrupted)), func(dstFD, _ int) error {
+		_, writeErr := syscall.Write(dstFD, corrupted)
+		return writeErr
+	})
+	_ = dstBadMagic.Close()
+	if err == nil || !strings.Contains(err.Error(), "not an ELF binary") {
+		t.Fatalf("expected post-clone non-ELF rejection, got %v", err)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -161,14 +162,11 @@ func stageVerifiedCoreBinary(srcPath, stateDir string, ownerUID, dstOwnerUID uin
 	}
 
 	var magic [4]byte
-	if _, err := io.ReadFull(srcFile, magic[:]); err != nil {
+	if _, err := srcFile.ReadAt(magic[:], 0); err != nil {
 		return fmt.Errorf("read header of %q: %w", srcPath, err)
 	}
 	if !bytes.Equal(magic[:], []byte{0x7f, 'E', 'L', 'F'}) {
 		return fmt.Errorf("source core %q is not an ELF binary", srcPath)
-	}
-	if _, err := srcFile.Seek(0, io.SeekStart); err != nil {
-		return fmt.Errorf("rewind %q: %w", srcPath, err)
 	}
 
 	cleanStateDir := filepath.Clean(stateDir)
@@ -201,14 +199,9 @@ func stageVerifiedCoreBinary(srcPath, stateDir string, ownerUID, dstOwnerUID uin
 		}
 	}()
 
-	written, err := io.Copy(tmp, io.LimitReader(srcFile, st.Size+1))
-	if err != nil {
+	if err := stageCoreData(tmp, srcFile, st.Size, tryCloneFile); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("copy core binary: %w", err)
-	}
-	if written != st.Size {
-		_ = tmp.Close()
-		return fmt.Errorf("source core size changed during copy (%d != %d)", written, st.Size)
+		return err
 	}
 	if dstOwnerUID == 0 && os.Geteuid() == 0 {
 		if err := tmp.Chown(0, 0); err != nil {
@@ -234,6 +227,60 @@ func stageVerifiedCoreBinary(srcPath, stateDir string, ownerUID, dstOwnerUID uin
 		_ = syscall.Removexattr(fmt.Sprintf("/proc/self/fd/%d", srcFD), "security.capability")
 	}
 	cleanup = false
+	return nil
+}
+
+func ficloneIoctlOp() uintptr {
+	switch runtime.GOARCH {
+	case "mips", "mipsle", "mips64", "mips64le", "ppc", "ppc64", "ppc64le", "sparc", "sparc64":
+		return 0x80049409
+	default:
+		return 0x40049409
+	}
+}
+
+func tryCloneFile(dstFD, srcFD int) error {
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(dstFD), ficloneIoctlOp(), uintptr(srcFD))
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
+
+func stageCoreData(dst, src *os.File, expectedSize int64, cloneFn func(dstFD, srcFD int) error) error {
+	if err := cloneFn(int(dst.Fd()), int(src.Fd())); err != nil {
+		if err := dst.Truncate(0); err != nil {
+			return fmt.Errorf("reset staging file after clone fallback: %w", err)
+		}
+		if _, err := dst.Seek(0, io.SeekStart); err != nil {
+			return fmt.Errorf("rewind staging file after clone fallback: %w", err)
+		}
+		if _, err := src.Seek(0, io.SeekStart); err != nil {
+			return fmt.Errorf("rewind source core: %w", err)
+		}
+		written, err := io.Copy(dst, io.LimitReader(src, expectedSize+1))
+		if err != nil {
+			return fmt.Errorf("copy core binary: %w", err)
+		}
+		if written != expectedSize {
+			return fmt.Errorf("source core size changed during copy (%d != %d)", written, expectedSize)
+		}
+	}
+
+	dstInfo, err := dst.Stat()
+	if err != nil {
+		return fmt.Errorf("fstat staged core: %w", err)
+	}
+	if dstInfo.Size() != expectedSize {
+		return fmt.Errorf("source core size changed during staging (%d != %d)", dstInfo.Size(), expectedSize)
+	}
+	var magic [4]byte
+	if _, err := dst.ReadAt(magic[:], 0); err != nil {
+		return fmt.Errorf("verify staged header: %w", err)
+	}
+	if !bytes.Equal(magic[:], []byte{0x7f, 'E', 'L', 'F'}) {
+		return fmt.Errorf("staged core is not an ELF binary")
+	}
 	return nil
 }
 
