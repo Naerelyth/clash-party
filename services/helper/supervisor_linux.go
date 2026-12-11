@@ -378,14 +378,22 @@ func (s *coreSupervisor) Start(req startRequest) (*startResponse, *httpError) {
 	}
 
 	s.mu.Lock()
-	s.active = sess
+	alreadyExited := false
+	select {
+	case <-sess.done:
+		alreadyExited = true
+	default:
+		s.active = sess
+	}
 	s.last = sess
 	s.mu.Unlock()
 	if s.cfg.OnStateChange != nil {
 		s.cfg.OnStateChange()
 	}
 
-	go s.watchClientProcess(sess)
+	if !alreadyExited {
+		go s.watchClientProcess(sess)
+	}
 	s.cfg.Logger.Printf("started core=%s pid=%d session=%s", req.CoreName, sess.pid, req.SessionID)
 
 	return &startResponse{
@@ -515,12 +523,37 @@ func (s *coreSupervisor) watchClientProcess(sess *coreSession) {
 			}
 			gotStart, err := readProcessStartTime(clientPID, s.cfg.Owner.UID)
 			if err != nil || gotStart != expectedStart {
-				s.cfg.Logger.Printf("attached client pid=%d disappeared; stopping session=%s", clientPID, sess.sessionID)
-				_ = s.stopSession(sess, false)
-				return
+				if s.stopIfStillAttachedToClient(sess, clientPID, expectedStart) {
+					return
+				}
 			}
 		}
 	}
+}
+
+func (s *coreSupervisor) stopIfStillAttachedToClient(sess *coreSession, clientPID int, expectedStart uint64) bool {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	s.mu.Lock()
+	isActive := s.active == sess
+	s.mu.Unlock()
+	if !isActive {
+		return true
+	}
+
+	sess.mu.Lock()
+	stillAttached := sess.state == stateRunningAttached &&
+		sess.clientPID == clientPID &&
+		sess.clientStartTime == expectedStart
+	sess.mu.Unlock()
+	if !stillAttached {
+		return false
+	}
+
+	s.cfg.Logger.Printf("attached client pid=%d disappeared; stopping session=%s", clientPID, sess.sessionID)
+	_ = s.stopSession(sess, false)
+	return true
 }
 
 func (s *coreSupervisor) Stop(req stopRequest) (*stopResponse, *httpError) {

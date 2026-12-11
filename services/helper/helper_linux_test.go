@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -366,5 +367,109 @@ func TestHelperEndToEndLifecycleEventsWatchdogAndIdleExit(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatalf("timed out waiting for watchdog core cleanup and server idle exit")
+	}
+}
+
+func TestConcurrencyRacesInstantExitDetachWatchdogAndShuttingDownGate(t *testing.T) {
+	sockPath, workDir, _ := setupTestHelperEnvironment(t, 0)
+	client := newUDSHTTPClient(sockPath)
+
+	postJSON := func(path string, body any) (*http.Response, []byte) {
+		raw, _ := json.Marshal(body)
+		resp, err := client.Post("http://localhost"+path, "application/json", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("POST %s failed: %v", path, err)
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		return resp, data
+	}
+
+	// 1. Repeated instant-exit cores must never wedge supervisor in running_attached
+	for i := 0; i < 15; i++ {
+		sid := strings.Repeat("a", 30) + []string{"00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "0a", "0b", "0c", "0d", "0e"}[i]
+		resp, data := postJSON("/start", startRequest{
+			SessionID:    sid,
+			CoreName:     "mihomo",
+			WorkDir:      workDir,
+			AgeSecretKey: "CRASH_NOW",
+			ClientPID:    os.Getpid(),
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("iteration %d start failed (%d): %s", i, resp.StatusCode, string(data))
+		}
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		stResp, err := client.Get("http://localhost/status")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st statusResponse
+		_ = json.NewDecoder(stResp.Body).Decode(&st)
+		stResp.Body.Close()
+		if st.State == stateIdle {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("instant-exit core wedged status in %q", st.State)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// 2. Detached session must survive after original clientPid exits
+	shortClient := exec.Command("sleep", "0.2")
+	if err := shortClient.Start(); err != nil {
+		t.Fatal(err)
+	}
+	detachedSID := "55555555555555555555555555555555"
+	resp, data := postJSON("/start", startRequest{
+		SessionID: detachedSID,
+		CoreName:  "mihomo",
+		WorkDir:   workDir,
+		ClientPID: shortClient.Process.Pid,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("start for detach test failed: %s", string(data))
+	}
+	resp, data = postJSON("/detach", detachRequest{SessionID: detachedSID})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("detach failed: %s", string(data))
+	}
+	_ = shortClient.Wait()
+	// Wait several 50ms watchdog ticks and confirm session stays running_detached
+	time.Sleep(180 * time.Millisecond)
+	stResp, err := client.Get("http://localhost/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st statusResponse
+	_ = json.NewDecoder(stResp.Body).Decode(&st)
+	stResp.Body.Close()
+	if st.State != stateRunningDetached || st.Session == nil || st.Session.SessionID != detachedSID {
+		t.Fatalf("expected detached session to survive dead clientPid, got %+v", st)
+	}
+	resp, _ = postJSON("/stop", stopRequest{SessionID: detachedSID})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("cleanup stop failed")
+	}
+
+	// 3. Handler must reject racing requests with 503 shutting_down once idle timer fires
+	uid := uint32(os.Getuid())
+	acc, err := lookupUserAccount(uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := newHelperServer("test", acc, supervisorConfig{}, 20*time.Millisecond, newDiagLogger())
+	<-hs.idleExit
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "http://localhost/start", strings.NewReader(`{}`))
+	req.Host = "localhost"
+	req.Header.Set("Content-Type", "application/json")
+	hs.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "shutting_down") {
+		t.Fatalf("expected 503 shutting_down after idle exit trigger, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

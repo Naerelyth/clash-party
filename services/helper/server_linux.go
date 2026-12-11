@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -114,11 +113,12 @@ type helperServer struct {
 	streamCtx    context.Context
 	cancelStream context.CancelFunc
 
-	inFlight atomic.Int64
-	idleMu   sync.Mutex
-	idleTmr  *time.Timer
-	idleExit chan struct{}
-	exitOnce sync.Once
+	idleMu       sync.Mutex
+	inFlight     int64
+	shuttingDown bool
+	idleTmr      *time.Timer
+	idleExit     chan struct{}
+	exitOnce     sync.Once
 }
 
 func newHelperServer(
@@ -152,29 +152,60 @@ func (hs *helperServer) triggerIdleExit() {
 	})
 }
 
-func (hs *helperServer) refreshIdleTimer() {
-	if hs.idleTimeout <= 0 {
-		return
-	}
+func (hs *helperServer) beginRequest() bool {
 	hs.idleMu.Lock()
 	defer hs.idleMu.Unlock()
+	if hs.shuttingDown {
+		return false
+	}
+	hs.inFlight++
+	if hs.idleTmr != nil {
+		hs.idleTmr.Stop()
+	}
+	return true
+}
 
-	if hs.inFlight.Load() == 0 && hs.supervisor != nil && hs.supervisor.IsIdle() {
+func (hs *helperServer) endRequest() {
+	hs.idleMu.Lock()
+	hs.inFlight--
+	hs.armIdleTimerLocked()
+	hs.idleMu.Unlock()
+}
+
+func (hs *helperServer) refreshIdleTimer() {
+	hs.idleMu.Lock()
+	hs.armIdleTimerLocked()
+	hs.idleMu.Unlock()
+}
+
+func (hs *helperServer) armIdleTimerLocked() {
+	if hs.idleTimeout <= 0 || hs.shuttingDown {
+		return
+	}
+	if hs.inFlight == 0 && hs.supervisor != nil && hs.supervisor.IsIdle() {
 		if hs.idleTmr == nil {
-			hs.idleTmr = time.AfterFunc(hs.idleTimeout, func() {
-				if hs.inFlight.Load() == 0 && hs.supervisor.IsIdle() {
-					hs.logger.Printf("idle timeout (%s) reached; shutting down", hs.idleTimeout)
-					hs.triggerIdleExit()
-				}
-			})
+			hs.idleTmr = time.AfterFunc(hs.idleTimeout, hs.onIdleTimerFired)
 		} else {
 			hs.idleTmr.Reset(hs.idleTimeout)
 		}
 		return
 	}
-
 	if hs.idleTmr != nil {
 		hs.idleTmr.Stop()
+	}
+}
+
+func (hs *helperServer) onIdleTimerFired() {
+	hs.idleMu.Lock()
+	canExit := !hs.shuttingDown && hs.inFlight == 0 && hs.supervisor != nil && hs.supervisor.IsIdle()
+	if canExit {
+		hs.shuttingDown = true
+	}
+	hs.idleMu.Unlock()
+
+	if canExit {
+		hs.logger.Printf("idle timeout (%s) reached; shutting down", hs.idleTimeout)
+		hs.triggerIdleExit()
 	}
 }
 
@@ -190,12 +221,11 @@ func (hs *helperServer) Handler() http.Handler {
 	mux.HandleFunc("GET /logs", hs.handleLogs)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hs.inFlight.Add(1)
-		hs.refreshIdleTimer()
-		defer func() {
-			hs.inFlight.Add(-1)
-			hs.refreshIdleTimer()
-		}()
+		if !hs.beginRequest() {
+			writeError(w, newHTTPError(http.StatusServiceUnavailable, "shutting_down", "helper is shutting down"))
+			return
+		}
+		defer hs.endRequest()
 
 		if r.Header.Get("Origin") != "" {
 			writeError(w, newHTTPError(http.StatusForbidden, "forbidden_origin", "Origin header is not permitted"))
@@ -389,6 +419,7 @@ func (hs *helperServer) Serve(unixLn *net.UnixListener) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
+		hs.supervisor.Shutdown()
 		return <-errCh
 	case sig := <-sigCh:
 		hs.logger.Printf("received signal %s; shutting down", sig)
