@@ -264,7 +264,8 @@ function createHelperCoreLease(
   client: HelperClient,
   sessionId: string,
   pid: number,
-  controller: ControllerEndpoint
+  controller: ControllerEndpoint,
+  initialAfter = 0
 ): CoreProcessLease {
   let running = true
   let stopEventStream: (() => void) | null = null
@@ -283,8 +284,24 @@ function createHelperCoreLease(
     },
     subscribe(events: CoreLeaseEvents): () => void {
       closeStream()
+      let unsubscribed = false
+      let exitNotified = false
+
+      const notifyExitOnce = (code: number | null, signal: NodeJS.Signals | null): void => {
+        if (exitNotified || unsubscribed) return
+        exitNotified = true
+        events.onExit?.(code, signal)
+      }
+
+      const abortStream = (): void => {
+        abort()
+        if (stopEventStream === unsubscribe) {
+          stopEventStream = null
+        }
+      }
+
       const abort = client.streamEvents(sessionId, {
-        after: 0,
+        after: initialAfter,
         onEvent: (ev) => {
           if (ev.type === 'stdout') {
             events.onOutputLine?.('stdout', ev.line ?? '')
@@ -292,19 +309,22 @@ function createHelperCoreLease(
             events.onOutputLine?.('stderr', ev.line ?? '')
           } else if (ev.type === 'exit') {
             running = false
-            closeStream()
-            events.onExit?.(ev.code ?? null, (ev.signal as NodeJS.Signals | undefined) ?? null)
+            abortStream()
+            notifyExitOnce(ev.code ?? null, (ev.signal as NodeJS.Signals | undefined) ?? null)
           }
         },
         onError: (err) => {
+          running = false
+          const wasUnsubscribed = unsubscribed
+          abortStream()
+          if (wasUnsubscribed) return
           events.onError?.(err)
+          notifyExitOnce(null, null)
         }
       })
       const unsubscribe = (): void => {
-        abort()
-        if (stopEventStream === unsubscribe) {
-          stopEventStream = null
-        }
+        unsubscribed = true
+        abortStream()
       }
       stopEventStream = unsubscribe
       return unsubscribe
@@ -312,11 +332,11 @@ function createHelperCoreLease(
     async stop(options: CoreStopOptions = {}): Promise<void> {
       running = false
       closeStream()
-      await client.stop(sessionId, Boolean(options.force))
+      await client.stop(sessionId, Boolean(options.force), options.timeoutMs)
     },
     async detach(): Promise<boolean> {
-      closeStream()
       await client.detach(sessionId)
+      closeStream()
       running = false
       return true
     }
@@ -342,5 +362,11 @@ export async function attachHelperCore(
   client: HelperClient = defaultHelperClient
 ): Promise<CoreProcessLease> {
   const attached = await client.attach(session.sessionId)
-  return createHelperCoreLease(client, attached.sessionId, attached.pid, attached.controller)
+  return createHelperCoreLease(
+    client,
+    attached.sessionId,
+    attached.pid,
+    attached.controller,
+    attached.lastSeq ?? 0
+  )
 }

@@ -90,6 +90,7 @@ type attachResponse struct {
 	PID        int                `json:"pid"`
 	Controller controllerEndpoint `json:"controller"`
 	State      string             `json:"state"`
+	LastSeq    uint64             `json:"lastSeq"`
 }
 
 type coreEvent struct {

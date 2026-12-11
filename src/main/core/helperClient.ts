@@ -59,6 +59,7 @@ export interface HelperAttachResponse {
   pid: number
   controller: ControllerEndpoint
   state: 'running_attached'
+  lastSeq?: number
 }
 
 export interface HelperCoreEvent {
@@ -88,7 +89,7 @@ export interface HelperClient {
   isReady(expectedExecutablePath?: string): Promise<boolean>
   status(): Promise<HelperStatusResponse>
   start(params: HelperStartRequest): Promise<HelperStartResponse>
-  stop(sessionId: string, force?: boolean): Promise<HelperStopResponse>
+  stop(sessionId: string, force?: boolean, timeoutMs?: number): Promise<HelperStopResponse>
   detach(sessionId: string): Promise<void>
   attach(sessionId: string, clientPid?: number): Promise<HelperAttachResponse>
   streamEvents(
@@ -136,6 +137,7 @@ export function createHelperClient(socketPath = LINUX_HELPER_SOCKET_PATH): Helpe
         },
         (res) => {
           const chunks: Buffer[] = []
+          res.on('error', reject)
           res.on('data', (chunk: Buffer) => chunks.push(chunk))
           res.on('end', () => {
             const raw = Buffer.concat(chunks).toString('utf-8')
@@ -232,8 +234,8 @@ export function createHelperClient(socketPath = LINUX_HELPER_SOCKET_PATH): Helpe
         clientPid: params.clientPid ?? process.pid
       })
     },
-    stop(sessionId, force = false) {
-      return requestJson<HelperStopResponse>('POST', '/stop', { sessionId, force }, 6000)
+    stop(sessionId, force = false, timeoutMs = 6000) {
+      return requestJson<HelperStopResponse>('POST', '/stop', { sessionId, force }, timeoutMs)
     },
     async detach(sessionId) {
       await requestJson('POST', '/detach', { sessionId }, 3000)
@@ -251,11 +253,24 @@ export function createHelperClient(socketPath = LINUX_HELPER_SOCKET_PATH): Helpe
 
       const connect = (): void => {
         if (aborted || sawExit) return
+        let attemptSettled = false
+
+        const handleDisconnect = (err: Error): void => {
+          if (attemptSettled || aborted || sawExit) return
+          attemptSettled = true
+          if (retries > 0) {
+            retries--
+            reconnectTimer = setTimeout(connect, 100)
+            return
+          }
+          onError?.(err)
+        }
 
         const lineBuffer = createLineBuffer((line) => {
           if (!line.trim()) return
           try {
             const ev = JSON.parse(line) as HelperCoreEvent
+            retries = 2
             if (typeof ev.seq === 'number' && ev.seq > cursor) {
               cursor = ev.seq
             }
@@ -278,6 +293,7 @@ export function createHelperClient(socketPath = LINUX_HELPER_SOCKET_PATH): Helpe
           },
           (res) => {
             if ((res.statusCode ?? 500) >= 400) {
+              attemptSettled = true
               res.resume()
               if (!aborted) {
                 onError?.(
@@ -288,7 +304,7 @@ export function createHelperClient(socketPath = LINUX_HELPER_SOCKET_PATH): Helpe
               }
               return
             }
-            retries = 2
+            res.on('error', (err) => handleDisconnect(err))
             res.on('data', (chunk: Buffer) => {
               if (!aborted) {
                 lineBuffer.push(chunk)
@@ -297,24 +313,19 @@ export function createHelperClient(socketPath = LINUX_HELPER_SOCKET_PATH): Helpe
             res.on('end', () => {
               if (aborted) return
               lineBuffer.flush()
-              if (!sawExit && retries > 0) {
-                retries--
-                reconnectTimer = setTimeout(connect, 100)
+              if (!sawExit) {
+                handleDisconnect(
+                  new Error(`Helper /events stream closed before exit for ${sessionId}`)
+                )
+              } else {
+                attemptSettled = true
               }
             })
           }
         )
 
         activeReq = req
-        req.on('error', (err) => {
-          if (aborted || sawExit) return
-          if (retries > 0) {
-            retries--
-            reconnectTimer = setTimeout(connect, 100)
-            return
-          }
-          onError?.(err)
-        })
+        req.on('error', (err) => handleDisconnect(err))
         req.end()
       }
 

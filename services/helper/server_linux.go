@@ -319,20 +319,22 @@ func (hs *helperServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, newHTTPError(http.StatusBadRequest, "invalid_request", "invalid sessionId"))
 		return
 	}
+	sess := hs.supervisor.FindSession(sessionID)
+	if sess == nil {
+		writeError(w, newHTTPError(http.StatusNotFound, "session_not_found", "session not found"))
+		return
+	}
+
 	var cursor uint64
-	if afterStr := r.URL.Query().Get("after"); afterStr != "" {
+	if afterStr := r.URL.Query().Get("after"); afterStr == "latest" {
+		cursor = sess.currentSeq()
+	} else if afterStr != "" {
 		parsed, err := strconv.ParseUint(afterStr, 10, 64)
 		if err != nil {
 			writeError(w, newHTTPError(http.StatusBadRequest, "invalid_request", "invalid after cursor"))
 			return
 		}
 		cursor = parsed
-	}
-
-	sess := hs.supervisor.FindSession(sessionID)
-	if sess == nil {
-		writeError(w, newHTTPError(http.StatusNotFound, "session_not_found", "session not found"))
-		return
 	}
 
 	flusher, ok := w.(http.Flusher)

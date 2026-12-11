@@ -229,6 +229,12 @@ func (cs *coreSession) subscribe() (chan struct{}, func()) {
 	}
 }
 
+func (cs *coreSession) currentSeq() uint64 {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return cs.nextSeq
+}
+
 func (cs *coreSession) eventsAfter(cursor uint64) (batch []coreEvent, nextCursor uint64, done bool) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
@@ -624,6 +630,7 @@ func (s *coreSupervisor) Attach(req attachRequest) (*attachResponse, *httpError)
 	sess.clientPID = req.ClientPID
 	sess.clientStartTime = clientStart
 	sess.state = stateRunningAttached
+	lastSeq := sess.nextSeq
 	sess.mu.Unlock()
 	s.cfg.Logger.Printf("attached session=%s pid=%d clientPid=%d", sess.sessionID, sess.pid, req.ClientPID)
 
@@ -632,6 +639,7 @@ func (s *coreSupervisor) Attach(req attachRequest) (*attachResponse, *httpError)
 		PID:        sess.pid,
 		Controller: sess.controller,
 		State:      stateRunningAttached,
+		LastSeq:    lastSeq,
 	}, nil
 }
 

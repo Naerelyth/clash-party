@@ -113,24 +113,31 @@ describe('HelperClient and HelperCoreLauncher over real Unix domain socket', () 
       }
 
       if (req.method === 'GET' && url.pathname === '/events') {
+        calls.pop()
+        calls.push(`GET /events?after=${url.searchParams.get('after')}`)
         res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
-        res.write(
-          JSON.stringify({
-            seq: 1,
-            ts: 1,
-            type: 'stdout',
-            line: 'RESTful API unix listening at: /run/clash-party/core.sock'
-          }) + '\n'
-        )
-        res.write(
-          JSON.stringify({
-            seq: 2,
-            ts: 2,
-            type: 'stderr',
-            line: '[Tailscale](ts) AuthLoop: state is Running; done'
-          }) + '\n'
-        )
-        if (url.searchParams.get('after') === '0' && calls.includes('POST /attach')) {
+        const after = Number(url.searchParams.get('after') || '0')
+        if (after < 1) {
+          res.write(
+            JSON.stringify({
+              seq: 1,
+              ts: 1,
+              type: 'stdout',
+              line: 'RESTful API unix listening at: /run/clash-party/core.sock'
+            }) + '\n'
+          )
+        }
+        if (after < 2) {
+          res.write(
+            JSON.stringify({
+              seq: 2,
+              ts: 2,
+              type: 'stderr',
+              line: '[Tailscale](ts) AuthLoop: state is Running; done'
+            }) + '\n'
+          )
+        }
+        if (after === 2) {
           res.write(JSON.stringify({ seq: 3, ts: 3, type: 'exit', code: 0, signal: null }) + '\n')
           res.end()
         }
@@ -153,7 +160,8 @@ describe('HelperClient and HelperCoreLauncher over real Unix domain socket', () 
               type: 'unix',
               socketPath: `/run/clash-party/core-1000/mihomo-${activeSessionId}.sock`
             },
-            state: 'running_attached'
+            state: 'running_attached',
+            lastSeq: 2
           })
         )
         return
@@ -207,21 +215,81 @@ describe('HelperClient and HelperCoreLauncher over real Unix domain socket', () 
       },
       client
     )
+    const attachedLines: string[] = []
     const exits: Array<[number | null, NodeJS.Signals | null]> = []
     attached.subscribe({
+      onOutputLine: (stream, line) => attachedLines.push(`${stream}:${line}`),
       onExit: (code, signal) => exits.push([code, signal])
     })
     await vi.waitFor(() => expect(exits).toEqual([[0, null]]))
+    // Attach must skip historical seq 1..2 via lastSeq=2
+    expect(attachedLines).toEqual([])
     expect(attached.isRunning()).toBe(false)
 
     await attached.stop()
     expect(calls).toEqual([
       'POST /start',
-      'GET /events',
+      'GET /events?after=0',
       'POST /detach',
       'POST /attach',
-      'GET /events',
+      'GET /events?after=2',
       'POST /stop'
     ])
+  })
+
+  it('transitions lease to exited on helper crash / premature EOF exhaustion so manager auto-recovers', async () => {
+    let eventAttempts = 0
+    const srv = http.createServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://localhost')
+      if (req.method === 'POST' && url.pathname === '/start') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            sessionId: 'a'.repeat(32),
+            pid: 66001,
+            controller: { type: 'unix', socketPath: '/tmp/c.sock' }
+          })
+        )
+        return
+      }
+      if (req.method === 'GET' && url.pathname === '/events') {
+        eventAttempts++
+        if (eventAttempts === 1) {
+          // Helper crashes / closes stream without sending exit
+          res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
+          res.end()
+          return
+        }
+        // Reconnect hits restarted helper with 404 session_not_found
+        res.writeHead(404, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'session_not_found', message: 'not found' }))
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    server = srv
+    await new Promise<void>((resolve) => srv.listen(socketPath, resolve))
+
+    const { createHelperClient } = await import('./helperClient')
+    const { launchHelperCore } = await import('./launcher')
+    const client = createHelperClient(socketPath)
+
+    const lease = await launchHelperCore({
+      coreName: 'mihomo',
+      workDir: '/tmp/work',
+      client
+    })
+    const errors: string[] = []
+    const exits: Array<[number | null, NodeJS.Signals | null]> = []
+    lease.subscribe({
+      onError: (err) => errors.push(err.message),
+      onExit: (code, signal) => exits.push([code, signal])
+    })
+
+    await vi.waitFor(() => expect(exits).toEqual([[null, null]]))
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toContain('404')
+    expect(lease.isRunning()).toBe(false)
   })
 })
