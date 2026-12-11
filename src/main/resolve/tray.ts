@@ -37,10 +37,10 @@ import { triggerSysProxy } from '../sys/sysproxy'
 import {
   quitWithoutCore,
   checkMihomoCorePermissions,
+  isElevationCancelledError,
   requestTunPermissions,
   restartAsAdmin
 } from '../core/manager'
-import { isElevationCancelledError } from '../core/linuxElevation'
 import { trayLogger } from '../utils/logger'
 import { writeClipboardText } from '../utils/clipboard'
 import { mapWithConcurrency } from '../utils/concurrency'

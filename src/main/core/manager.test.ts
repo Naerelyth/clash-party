@@ -795,11 +795,19 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
       lastSeq: 12
     })
 
+    const callOrder: string[] = []
+    h.ensureRuntimeFiles.mockImplementation(async () => {
+      callOrder.push('ensureRuntimeFiles')
+    })
+    h.validateTunPermissionsOnStartup.mockImplementation(async (_restart, opts) => {
+      callOrder.push(`validateTun:${Boolean(opts?.skipHotPatch)}`)
+    })
+
     const { getMihomoControllerEndpoint, startCoreForStartup, stopCore } = await import('./manager')
     const startPromises = await startCoreForStartup()
     await startPromises[0]
 
-    expect(h.validateTunPermissionsOnStartup).toHaveBeenCalledTimes(1)
+    expect(callOrder.slice(0, 2)).toEqual(['ensureRuntimeFiles', 'validateTun:true'])
     expect(h.helperClient.attach).toHaveBeenCalledWith('detached-session-1')
     expect(h.helperClient.start).not.toHaveBeenCalled()
     expect(h.generateProfile).toHaveBeenCalledWith(undefined, { ensureStartupLogLevel: false })
@@ -835,7 +843,50 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
     await stopCore()
   })
 
-  it('reports needsCoreRestartForTun when direct core lacks newly granted helper or setcap privileges', async () => {
+  it('aborts tryAttachExistingHelperCore without falling into prepareCore when stopCoreForExit runs mid-attach', async () => {
+    h.existsSync.mockImplementation((p) => p === '/run/clash-party/helper.sock')
+    h.resolveLinuxTunMode.mockResolvedValue({ mode: 'service' })
+    h.helperClient.isReady.mockResolvedValue(true)
+    h.helperClient.status.mockResolvedValue({
+      state: 'running_detached',
+      session: {
+        sessionId: 'detached-shutdown-1',
+        coreName: 'mihomo',
+        pid: 6160,
+        startedAt: '2026-12-12T00:00:00Z',
+        controller: { type: 'unix', socketPath: '/run/clash-party/core-1000/shutdown.sock' }
+      }
+    })
+    h.helperClient.attach.mockResolvedValue({
+      sessionId: 'detached-shutdown-1',
+      pid: 6160,
+      controller: { type: 'unix', socketPath: '/run/clash-party/core-1000/shutdown.sock' },
+      state: 'running_attached',
+      lastSeq: 5
+    })
+
+    let releaseProbe!: () => void
+    h.waitForCoreReady.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseProbe = resolve
+        })
+    )
+
+    const { startCoreForStartup, stopCoreForExit } = await import('./manager')
+    const startupPromise = startCoreForStartup()
+    await vi.waitFor(() => expect(h.waitForCoreReady).toHaveBeenCalledTimes(1))
+
+    const exitPromise = stopCoreForExit()
+    releaseProbe()
+
+    await expect(startupPromise).rejects.toThrow('shutting down')
+    await exitPromise
+    expect(h.helperClient.start).not.toHaveBeenCalled()
+    expect(h.spawn).not.toHaveBeenCalled()
+  })
+
+  it('reports needsCoreRestartForTun only when target helper or setcap privileges are actually granted', async () => {
     h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'info', tun: { enable: false } })
     h.resolveLinuxTunMode.mockResolvedValue({ mode: 'capability' })
     h.hasCoreCapabilities.mockResolvedValue(false)
@@ -846,10 +897,18 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
     emitApiReady(coreProcs[0])
     await ready
 
-    // Unprivileged direct core needs restart if setcap is granted or service mode becomes active
+    // Still unprivileged (neither setcap nor helper ready) -> no futile restart
+    await expect(needsCoreRestartForTun()).resolves.toBe(false)
+    h.resolveLinuxTunMode.mockResolvedValueOnce({ mode: 'service' })
+    h.helperClient.isReady.mockResolvedValueOnce(false)
+    await expect(needsCoreRestartForTun()).resolves.toBe(false)
+
+    // Newly granted setcap or newly ready service helper -> restart required once
+    h.hasCoreCapabilities.mockResolvedValueOnce(true)
     await expect(needsCoreRestartForTun()).resolves.toBe(true)
 
     h.resolveLinuxTunMode.mockResolvedValueOnce({ mode: 'service' })
+    h.helperClient.isReady.mockResolvedValueOnce(true)
     await expect(needsCoreRestartForTun()).resolves.toBe(true)
 
     // After restarting with setcap present, hot-patching TUN no longer needs a restart

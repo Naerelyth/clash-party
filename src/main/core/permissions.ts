@@ -583,7 +583,8 @@ export async function showErrorDialog(title: string, message: string): Promise<v
 }
 
 export async function validateTunPermissionsOnStartup(
-  _restartCore: () => Promise<void>
+  _restartCore: () => Promise<void>,
+  options: { skipHotPatch?: boolean } = {}
 ): Promise<void> {
   const { tun } = await getControledMihomoConfig()
 
@@ -598,7 +599,7 @@ export async function validateTunPermissionsOnStartup(
     managerLogger.warn(
       'TUN is enabled but insufficient permissions detected, auto-disabling TUN...'
     )
-    await patchControledMihomoConfig({ tun: { enable: false } })
+    await patchControledMihomoConfig({ tun: { enable: false } }, options)
 
     mainWindow?.webContents.send('controledMihomoConfigUpdated')
     ipcMain.emit('updateTrayMenu')
@@ -637,7 +638,7 @@ export async function checkAdminRestartForTun(restartCore: () => Promise<void>):
     } catch (error) {
       managerLogger.error('Failed to auto-enable TUN after admin restart', error)
     }
-  } else {
+  } else if (process.platform !== 'linux') {
     await validateTunPermissionsOnStartup(restartCore)
   }
 }

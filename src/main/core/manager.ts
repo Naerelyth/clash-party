@@ -185,10 +185,13 @@ export async function needsCoreRestartForTun(): Promise<boolean> {
   const corePath = mihomoCorePath(core)
   const { mode } = await resolveLinuxTunMode(core, corePath)
   if (mode === 'service') {
-    return activeLease?.owner !== 'helper'
+    return activeLease?.owner !== 'helper' && (await defaultHelperClient.isReady(linuxHelperPath()))
   }
   if (mode === 'capability') {
-    return activeLease?.owner !== 'direct' || !activeDirectLeaseHasLinuxCaps
+    return (
+      (activeLease?.owner !== 'direct' || !activeDirectLeaseHasLinuxCaps) &&
+      (await hasCoreCapabilities(corePath))
+    )
   }
   return false
 }
@@ -1131,6 +1134,33 @@ interface CoreStartAttempt {
   readiness: Promise<Promise<void>[]>
 }
 
+function createCoreReadinessAttempt(
+  lease: CoreProcessLease,
+  config: CoreConfig,
+  hookWaiter?: CoreHookWaiter
+): CoreStartAttempt {
+  const readiness = new Promise<Promise<void>[]>((resolve, reject) => {
+    setupCoreListeners(lease, config, hookWaiter, resolve, reject)
+  }).then(async (value) => {
+    try {
+      await syncControlDnsAfterApply(config.dnsGuard)
+    } catch (error) {
+      managerLogger.warn('Failed to sync DNS override state after core start', error)
+    }
+    return value
+  })
+  const activeCancel = cancelActiveStartup
+  readiness.then(
+    () => {
+      if (cancelActiveStartup === activeCancel) cancelActiveStartup = null
+    },
+    () => {
+      if (cancelActiveStartup === activeCancel) cancelActiveStartup = null
+    }
+  )
+  return { readiness }
+}
+
 async function tryAttachExistingHelperCore(): Promise<CoreStartAttempt | null> {
   if (process.platform !== 'linux' || !existsSync(LINUX_HELPER_SOCKET_PATH)) {
     return null
@@ -1169,12 +1199,17 @@ async function tryAttachExistingHelperCore(): Promise<CoreStartAttempt | null> {
     ensureNotShuttingDown()
 
     const lease = await attachHelperCore(detachedSession)
+    if (coreOperationPhase === 'shutting-down') {
+      await lease.stop({ timeoutMs: coreShutdownTimeout }).catch(() => {})
+      ensureNotShuttingDown()
+    }
     activeLease = lease
     activeDirectLeaseHasLinuxCaps = false
 
     // Probe controller responsiveness before wiring listeners so a dead detached session
     // falls back cleanly without holding runCoreOperation across setupCoreListeners.
     await waitForCoreReady()
+    ensureNotShuttingDown()
 
     const effectiveLogLevel =
       generated.effectiveLogLevel ?? normalizeCoreLogLevel(mihomoConfig['log-level'])
@@ -1195,33 +1230,20 @@ async function tryAttachExistingHelperCore(): Promise<CoreStartAttempt | null> {
       dnsGuard: generated.dnsGuard
     }
 
-    const readiness = new Promise<Promise<void>[]>((resolve, reject) => {
-      setupCoreListeners(lease, config, undefined, resolve, reject)
-    }).then(async (value) => {
-      try {
-        await syncControlDnsAfterApply(config.dnsGuard)
-      } catch (error) {
-        managerLogger.warn('Failed to sync DNS override state after core attach', error)
-      }
-      return value
-    })
-    const activeCancel = cancelActiveStartup
-    readiness.then(
-      () => {
-        if (cancelActiveStartup === activeCancel) cancelActiveStartup = null
-      },
-      () => {
-        if (cancelActiveStartup === activeCancel) cancelActiveStartup = null
-      }
-    )
-
+    const attempt = createCoreReadinessAttempt(lease, config)
     managerLogger.info(`Re-attached to detached helper core "${core}", PID: ${lease.pid}`)
-    return { readiness }
+    return attempt
   } catch (error) {
-    managerLogger.warn('Failed to re-attach detached helper session; restarting fresh core', error)
+    const shuttingDown = coreOperationPhase === 'shutting-down'
+    const attachedLease = activeLease
     activeLease = null
     activeLeaseUnsubscribe?.()
     activeLeaseUnsubscribe = null
+    if (shuttingDown) {
+      await attachedLease?.stop({ timeoutMs: coreShutdownTimeout }).catch(() => {})
+      throw error
+    }
+    managerLogger.warn('Failed to re-attach detached helper session; restarting fresh core', error)
     await defaultHelperClient.stop(detachedSession.sessionId).catch(() => {})
     return null
   }
@@ -1249,30 +1271,7 @@ async function startCoreInternal(detached = false, skipStop = false): Promise<Co
     return { readiness: Promise.resolve([new Promise(() => {})]) }
   }
 
-  const readiness = new Promise<Promise<void>[]>((resolve, reject) => {
-    setupCoreListeners(lease, config, hookWaiter, resolve, reject)
-  }).then(async (value) => {
-    // API 就绪后同步本次 DNS 保护结果。
-    try {
-      await syncControlDnsAfterApply(config.dnsGuard)
-    } catch (error) {
-      managerLogger.warn('Failed to sync DNS override state after core start', error)
-    }
-    return value
-  })
-  const activeCancel = cancelActiveStartup
-  readiness.then(
-    () => {
-      if (cancelActiveStartup === activeCancel) cancelActiveStartup = null
-    },
-    () => {
-      if (cancelActiveStartup === activeCancel) cancelActiveStartup = null
-    }
-  )
-
-  return {
-    readiness
-  }
+  return createCoreReadinessAttempt(lease, config, hookWaiter)
 }
 
 // 互斥只覆盖 prepare/spawn；API-ready 等待在队列外进行，避免 close handler 自重启死锁。
@@ -1298,7 +1297,9 @@ export async function startCoreForStartup(): Promise<Promise<void>[]> {
   }
   ensureNotShuttingDown()
   if (process.platform === 'linux') {
-    await validateTunPermissionsOnStartup(restartCore)
+    await ensureRuntimeFiles()
+    ensureNotShuttingDown()
+    await validateTunPermissionsOnStartup(restartCore, { skipHotPatch: true })
     ensureNotShuttingDown()
   }
   return queueCoreStart()

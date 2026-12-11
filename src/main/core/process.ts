@@ -4,7 +4,7 @@ import { readdir, rm } from 'fs/promises'
 import { existsSync } from 'fs'
 import path from 'path'
 import { managerLogger } from '../utils/logger'
-import { mihomoCoreDir } from '../utils/dirs'
+import { mihomoCoreDir, specificCoreDir } from '../utils/dirs'
 import { getAxios } from './mihomoApi'
 
 const execFilePromise = promisify(execFile)
@@ -108,7 +108,9 @@ async function findWindowsCorePids(timeout: number): Promise<number[]> {
   }
 
   const corePaths = windowsCoreExecutables.map((name) =>
-    path.win32.resolve(mihomoCoreDir(), name).toLowerCase()
+    path.win32
+      .resolve(name === 'mihomo-specific.exe' ? specificCoreDir() : mihomoCoreDir(), name)
+      .toLowerCase()
   )
   const pids: number[] = []
   for (const proc of Array.isArray(parsed) ? parsed : [parsed]) {
