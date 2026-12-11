@@ -1,23 +1,39 @@
 import { exec, execFile } from 'child_process'
-import { promisify } from 'util'
-import { readFile, stat } from 'fs/promises'
 import { existsSync } from 'fs'
+import { readFile, stat } from 'fs/promises'
 import path from 'path'
+import { setTimeout as delay } from 'timers/promises'
+import { promisify } from 'util'
 import { app, dialog, ipcMain } from 'electron'
+import i18next from '../../shared/i18n'
 import { getAppConfig, getControledMihomoConfig, patchControledMihomoConfig } from '../config'
-import { dataDir, mihomoCorePath, mihomoCoreDir } from '../utils/dirs'
-import { managerLogger } from '../utils/logger'
 import { checkAutoRun, enableAutoRun } from '../sys/autoRun'
 import { disableSysProxySync } from '../sys/sysproxy'
-import i18next from '../../shared/i18n'
+import {
+  dataDir,
+  linuxHelperPath,
+  mihomoCoreDir,
+  mihomoCorePath,
+  specificCoreDir
+} from '../utils/dirs'
+import { managerLogger } from '../utils/logger'
 import { checkAdminPrivileges } from './admin'
+import { defaultHelperClient, type BundledHelperCoreName } from './helperClient'
+import {
+  grantCoreCapabilities,
+  hasCoreCapabilities,
+  isPathOnNosuidMount,
+  isRootOwnedSecureBinary,
+  runElevatedLinuxCommand
+} from './linuxElevation'
 import { isInaccessibleCoreProcess, parseWindowsCorePids } from './process'
 
 const execPromise = promisify(exec)
 const execFilePromise = promisify(execFile)
 
-// 内核名称白名单
-const ALLOWED_CORES = ['mihomo', 'mihomo-alpha', 'mihomo-smart'] as const
+// 内核名称白名单：Helper 仅允许随包安装的 3 个只读内核；用户目录的 mihomo-specific 在 Linux 下走 setcap
+export const ALLOWED_HELPER_CORES = ['mihomo', 'mihomo-alpha', 'mihomo-smart'] as const
+export const ALLOWED_CORES = [...ALLOWED_HELPER_CORES, 'mihomo-specific'] as const
 type AllowedCore = (typeof ALLOWED_CORES)[number]
 type StopCoreBeforeAdminRestart = (force?: boolean) => Promise<void>
 
@@ -32,6 +48,10 @@ let stopCoreBeforeAdminRestart: StopCoreBeforeAdminRestart | null = null
 
 export function setStopCoreBeforeAdminRestart(stopCore: StopCoreBeforeAdminRestart): void {
   stopCoreBeforeAdminRestart = stopCore
+}
+
+export function isBundledHelperCore(core: string): core is BundledHelperCoreName {
+  return (ALLOWED_HELPER_CORES as readonly string[]).includes(core)
 }
 
 export function isValidCoreName(core: string): core is AllowedCore {
@@ -49,9 +69,14 @@ export function validateCorePath(corePath: string): void {
   }
 
   const normalizedPath = path.normalize(path.resolve(corePath))
-  const expectedDir = path.normalize(path.resolve(mihomoCoreDir()))
+  const allowedDirs = [mihomoCoreDir(), specificCoreDir()].map((dir) =>
+    path.normalize(path.resolve(dir))
+  )
 
-  if (!normalizedPath.startsWith(expectedDir + path.sep) && normalizedPath !== expectedDir) {
+  const inAllowedDir = allowedDirs.some(
+    (dir) => normalizedPath.startsWith(dir + path.sep) || normalizedPath === dir
+  )
+  if (!inAllowedDir) {
     throw new Error('Invalid core path: not in expected directory')
   }
 }
@@ -87,6 +112,42 @@ async function isSetuidRoot(corePath: string): Promise<boolean> {
   }
 }
 
+export type LinuxTunMode = 'service' | 'capability' | 'unsupported'
+
+export interface TunElevationStatus {
+  platform: NodeJS.Platform
+  core: string
+  mode: 'service' | 'capability' | 'setuid' | 'admin' | 'unsupported'
+  authorized: boolean
+  serviceInstalled?: boolean
+  reason?: string
+}
+
+export async function resolveLinuxTunMode(
+  core: string,
+  corePath: string
+): Promise<{ mode: LinuxTunMode; reason?: string }> {
+  if (isBundledHelperCore(core)) {
+    if (process.env.APPIMAGE) {
+      return { mode: 'unsupported', reason: 'appimage' }
+    }
+    if (existsSync('/run/systemd/system')) {
+      const [helperSecure, coreSecure] = await Promise.all([
+        isRootOwnedSecureBinary(linuxHelperPath()),
+        isRootOwnedSecureBinary(corePath)
+      ])
+      if (helperSecure && coreSecure) {
+        return { mode: 'service' }
+      }
+    }
+  }
+
+  if (await isPathOnNosuidMount(corePath)) {
+    return { mode: 'unsupported', reason: 'nosuid' }
+  }
+  return { mode: 'capability' }
+}
+
 export async function checkMihomoCorePermissions(): Promise<boolean> {
   const { core = 'mihomo' } = await getAppConfig()
   const corePath = mihomoCorePath(core)
@@ -96,8 +157,19 @@ export async function checkMihomoCorePermissions(): Promise<boolean> {
       return await checkAdminPrivileges()
     }
 
-    if (process.platform === 'darwin' || process.platform === 'linux') {
+    if (process.platform === 'darwin') {
       return await isSetuidRoot(corePath)
+    }
+
+    if (process.platform === 'linux') {
+      const { mode } = await resolveLinuxTunMode(core, corePath)
+      if (mode === 'service') {
+        return await defaultHelperClient.isReady(linuxHelperPath())
+      }
+      if (mode === 'capability') {
+        return await hasCoreCapabilities(corePath)
+      }
+      return false
     }
   } catch {
     return false
@@ -269,25 +341,115 @@ export async function grantTunPermissions(): Promise<void> {
 
   // macOS 安装包已经把内核设为 setuid root，而系统不允许修改 App 包内的文件（root 也不行），
   // 再执行 chown 只会报 Operation not permitted
-  if (process.platform !== 'win32' && (await isSetuidRoot(corePath))) {
-    managerLogger.info('Core is already setuid root, skipping permission grant')
-    return
-  }
-
   if (process.platform === 'darwin') {
+    if (await isSetuidRoot(corePath)) {
+      managerLogger.info('Core is already setuid root, skipping permission grant')
+      return
+    }
     const escapedPath = shellEscape(corePath)
     const script = `do shell script "chown root:admin ${escapedPath} && chmod +sx ${escapedPath}" with administrator privileges`
     await execFilePromise('osascript', ['-e', script])
+    return
   }
 
   if (process.platform === 'linux') {
-    await execFilePromise('pkexec', ['chown', 'root:root', corePath])
-    await execFilePromise('pkexec', ['chmod', '+sx', corePath])
+    const { mode, reason } = await resolveLinuxTunMode(core, corePath)
+    if (mode === 'unsupported') {
+      const key =
+        reason === 'appimage'
+          ? 'tun.error.linuxAppImageUnsupported'
+          : 'tun.error.linuxNosuidUnsupported'
+      throw new Error(i18next.t(key))
+    }
+
+    if (mode === 'service') {
+      const helperPath = linuxHelperPath()
+      if (await defaultHelperClient.isReady(helperPath)) {
+        return
+      }
+      await runElevatedLinuxCommand(helperPath, ['install'])
+      const deadline = Date.now() + 6000
+      while (Date.now() < deadline) {
+        if (await defaultHelperClient.isReady(helperPath)) {
+          return
+        }
+        await delay(150)
+      }
+      throw new Error('Linux TUN helper service did not become ready after installation')
+    }
+
+    if (await hasCoreCapabilities(corePath)) {
+      return
+    }
+    await grantCoreCapabilities(corePath)
+    if (!(await hasCoreCapabilities(corePath))) {
+      throw new Error('Failed to verify Linux capabilities on core binary')
+    }
+    return
   }
 
   if (process.platform === 'win32') {
     throw new Error('Windows platform requires running as administrator')
   }
+}
+
+export async function getTunElevationStatus(): Promise<TunElevationStatus> {
+  const { core = 'mihomo' } = await getAppConfig()
+  const corePath = mihomoCorePath(core)
+
+  if (process.platform === 'win32') {
+    const authorized = await checkAdminPrivileges().catch(() => false)
+    return { platform: 'win32', core, mode: 'admin', authorized }
+  }
+
+  if (process.platform === 'darwin') {
+    const authorized = await isSetuidRoot(corePath)
+    return { platform: 'darwin', core, mode: 'setuid', authorized }
+  }
+
+  if (process.platform === 'linux') {
+    const helperPath = linuxHelperPath()
+    const [{ mode, reason }, helperReady] = await Promise.all([
+      resolveLinuxTunMode(core, corePath),
+      defaultHelperClient.isReady(helperPath)
+    ])
+    const serviceInstalled =
+      helperReady || existsSync('/etc/systemd/system/clash-party-helper.socket')
+    if (mode === 'service') {
+      return {
+        platform: 'linux',
+        core,
+        mode: 'service',
+        authorized: helperReady,
+        serviceInstalled
+      }
+    }
+    if (mode === 'capability') {
+      const authorized = await hasCoreCapabilities(corePath)
+      return {
+        platform: 'linux',
+        core,
+        mode: 'capability',
+        authorized,
+        serviceInstalled
+      }
+    }
+    return {
+      platform: 'linux',
+      core,
+      mode: 'unsupported',
+      authorized: false,
+      serviceInstalled,
+      reason
+    }
+  }
+
+  return { platform: process.platform, core, mode: 'unsupported', authorized: false }
+}
+
+export async function uninstallTunService(): Promise<void> {
+  if (process.platform !== 'linux') return
+  await runElevatedLinuxCommand(linuxHelperPath(), ['uninstall'])
 }
 
 export async function restartAsAdmin(forTun: boolean = true): Promise<void> {
