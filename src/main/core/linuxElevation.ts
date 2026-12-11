@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'child_process'
-import { randomUUID } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import { existsSync } from 'fs'
 import { lstat, readFile, realpath } from 'fs/promises'
 import path from 'path'
@@ -13,6 +13,11 @@ const REQUIRED_LINUX_CAPS = ['cap_net_admin', 'cap_net_bind_service', 'cap_net_r
 const SETCAP_SPEC = 'cap_net_admin,cap_net_raw,cap_net_bind_service=+ep'
 const PKEXEC_TIMEOUT_MS = 120000
 const SUDO_TIMEOUT_MS = 60000
+
+export const BLESSED_SPECIFIC_CORE_DIR = '/var/lib/clash-party/cores'
+export const BLESSED_SPECIFIC_CORE_PATH = `${BLESSED_SPECIFIC_CORE_DIR}/mihomo-specific`
+
+const sha256StatCache = new Map<string, { sig: string; sha256: string }>()
 
 export class ElevationCancelledError extends Error {
   constructor(message = 'Authentication cancelled') {
@@ -266,6 +271,12 @@ export async function grantCoreCapabilities(corePath: string): Promise<void> {
   await runElevatedLinuxCommand(setcapBin, [SETCAP_SPEC, corePath])
 }
 
+export async function revokeCoreCapabilities(corePath: string): Promise<void> {
+  if (!(await hasCoreCapabilities(corePath))) return
+  const setcapBin = resolveSystemBinary('setcap')
+  await runElevatedLinuxCommand(setcapBin, ['-r', corePath])
+}
+
 function unescapeMountInfoPath(raw: string): string {
   return raw.replace(/\\([0-7]{3})/g, (_m, oct: string) => String.fromCharCode(parseInt(oct, 8)))
 }
@@ -323,6 +334,66 @@ export async function isRootOwnedSecureBinary(targetPath: string): Promise<boole
       current = parent
     }
     return true
+  } catch {
+    return false
+  }
+}
+
+async function sha256ForStat(
+  filePath: string,
+  fileStat: { dev?: number; ino?: number; size?: number; mtimeMs?: number }
+): Promise<string> {
+  const hasStatIdentity =
+    typeof fileStat.ino === 'number' &&
+    typeof fileStat.size === 'number' &&
+    typeof fileStat.mtimeMs === 'number'
+  const sig = `${fileStat.dev ?? 0}:${fileStat.ino ?? 0}:${fileStat.size ?? 0}:${fileStat.mtimeMs ?? 0}`
+  if (hasStatIdentity) {
+    const cached = sha256StatCache.get(filePath)
+    if (cached && cached.sig === sig) {
+      return cached.sha256
+    }
+  }
+  const content = await readFile(filePath)
+  const sha256 = createHash('sha256').update(content).digest('hex')
+  if (hasStatIdentity) {
+    if (sha256StatCache.size >= 8) {
+      sha256StatCache.clear()
+    }
+    sha256StatCache.set(filePath, { sig, sha256 })
+  }
+  return sha256
+}
+
+export async function isSpecificCoreBlessed(
+  userCorePath: string,
+  blessedPath = BLESSED_SPECIFIC_CORE_PATH
+): Promise<boolean> {
+  try {
+    if (!(await isRootOwnedSecureBinary(blessedPath))) {
+      return false
+    }
+    const [userStat, blessedStat] = await Promise.all([lstat(userCorePath), lstat(blessedPath)])
+    if (
+      !userStat.isFile() ||
+      userStat.isSymbolicLink() ||
+      !blessedStat.isFile() ||
+      blessedStat.isSymbolicLink()
+    ) {
+      return false
+    }
+    if (
+      typeof userStat.size === 'number' &&
+      typeof blessedStat.size === 'number' &&
+      (userStat.size <= 0 || userStat.size !== blessedStat.size)
+    ) {
+      return false
+    }
+    const [userHash, blessedHash] = await Promise.all([
+      sha256ForStat(userCorePath, userStat),
+      sha256ForStat(blessedPath, blessedStat)
+    ])
+    return userHash === blessedHash
   } catch {
     return false
   }

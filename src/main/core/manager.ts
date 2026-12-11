@@ -18,7 +18,6 @@ import {
 import {
   dataDir,
   coreLogPath,
-  linuxHelperPath,
   mihomoCoreDir,
   mihomoCorePath,
   mihomoProfileWorkDir,
@@ -66,15 +65,17 @@ import {
   launchHelperCore,
   type CoreProcessLease
 } from './launcher'
-import { hasCoreCapabilities } from './linuxElevation'
+import { BLESSED_SPECIFIC_CORE_DIR, hasCoreCapabilities } from './linuxElevation'
 import { generateProfile } from './factory'
 import { syncControlDnsAfterApply, type DnsOverrideGuardResult } from './dnsOverrideGuard'
 import { syncSmartModelToTestDir } from './smartModel'
 import {
   checkAdminRestartForTun as checkAdminRestartForTunWithRestart,
   getSessionAdminStatus,
-  isBundledHelperCore,
+  isLinuxServiceCoreAuthorized,
+  isValidCoreName,
   resolveLinuxTunMode,
+  revokeTunPermissions as revokeLinuxTunPermissions,
   setStopCoreBeforeAdminRestart,
   uninstallTunService as uninstallLinuxTunService,
   validateTunPermissionsOnStartup
@@ -187,7 +188,7 @@ export async function needsCoreRestartForTun(): Promise<boolean> {
   const corePath = mihomoCorePath(core)
   const mode = await resolveLinuxTunMode(core, corePath)
   if (mode === 'service') {
-    return activeLease?.owner !== 'helper' && (await defaultHelperClient.isReady(linuxHelperPath()))
+    return activeLease?.owner !== 'helper' && (await isLinuxServiceCoreAuthorized(core, corePath))
   }
   if (mode === 'capability') {
     return (
@@ -199,9 +200,9 @@ export async function needsCoreRestartForTun(): Promise<boolean> {
 }
 
 async function shouldUseLinuxHelper(core: string, corePath: string): Promise<boolean> {
-  if (process.platform !== 'linux' || !isBundledHelperCore(core)) return false
+  if (process.platform !== 'linux' || !isValidCoreName(core)) return false
   if ((await resolveLinuxTunMode(core, corePath)) !== 'service') return false
-  return defaultHelperClient.isReady(linuxHelperPath())
+  return isLinuxServiceCoreAuthorized(core, corePath)
 }
 
 export function beginCoreInitialization(): void {
@@ -448,11 +449,15 @@ async function stopPidFileCore(): Promise<void> {
 export function initCoreWatcher(): void {
   if (coreWatcher) return
 
-  // 内核自我升级会在自身所在目录建 meta-update：随包内核在 sidecar，指定版本内核在数据目录
-  coreWatcher = chokidar.watch(
-    [path.join(mihomoCoreDir(), 'meta-update'), path.join(specificCoreDir(), 'meta-update')],
-    {}
-  )
+  // 内核自我升级会在自身所在目录建 meta-update：随包内核在 sidecar，指定版本内核在数据目录（Linux Helper 下在受控目录）
+  const watchTargets = [
+    path.join(mihomoCoreDir(), 'meta-update'),
+    path.join(specificCoreDir(), 'meta-update')
+  ]
+  if (process.platform === 'linux') {
+    watchTargets.push(path.join(BLESSED_SPECIFIC_CORE_DIR, 'meta-update'))
+  }
+  coreWatcher = chokidar.watch(watchTargets, {})
   coreWatcher.on('unlinkDir', async () => {
     // 等待核心自我更新完成，避免与核心自动重启产生竞态
     await new Promise((resolve) => setTimeout(resolve, 3000))
@@ -624,7 +629,7 @@ async function launchCoreLease(config: CoreConfig): Promise<CoreProcessLease> {
     startupHook
   } = config
 
-  if (useHelper && isBundledHelperCore(coreName)) {
+  if (useHelper && isValidCoreName(coreName)) {
     managerLogger.info(`Launching core "${coreName}" via Linux helper (startup mode: log)`)
     try {
       const lease = await launchHelperCore({
@@ -1727,6 +1732,24 @@ export async function uninstallTunService(): Promise<void> {
   if (pendingRestart) {
     await pendingRestart
   } else if (activeLease?.owner === 'helper' || (wasRunning && !hasCoreProcess())) {
+    await restartCore()
+  }
+}
+
+export async function revokeTunPermissions(): Promise<void> {
+  if (process.platform !== 'linux') return
+  const [{ core = 'mihomo' }, { tun }] = await Promise.all([
+    getAppConfig(),
+    getControledMihomoConfig()
+  ])
+  const mode = await resolveLinuxTunMode(core, mihomoCorePath(core))
+  await revokeLinuxTunPermissions()
+  if (mode === 'capability' && tun?.enable) {
+    await patchControledMihomoConfig({ tun: { enable: false } }, { skipHotPatch: true })
+    mainWindow?.webContents.send('controledMihomoConfigUpdated')
+    ipcMain.emit('updateTrayMenu')
+  }
+  if (activeDirectLeaseHasLinuxCaps && hasCoreProcess()) {
     await restartCore()
   }
 }

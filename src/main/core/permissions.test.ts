@@ -180,9 +180,123 @@ describe('grantTunPermissions', () => {
     expect(mocks.execFile).not.toHaveBeenCalled()
   })
 
-  it('routes user-owned mihomo-specific on Linux to setcap capability mode instead of helper service', async () => {
+  it('authorizes mihomo-specific via systemd helper service on root-installed packages and falls back to setcap only for user-owned installs', async () => {
     setPlatform('linux')
     mocks.getAppConfig.mockResolvedValue({ core: 'mihomo-specific' })
+    const specificPath = `${SPECIFIC_CORE_DIR}/mihomo-specific`
+    const blessedPath = '/var/lib/clash-party/cores/mihomo-specific'
+
+    // 1. System package install (helper is root-owned secure) -> service mode!
+    let blessedPayload: Buffer | null = null
+    let blessedIno = 100
+    mocks.existsSync.mockImplementation(
+      (p: string) => p === '/run/systemd/system' || p === '/usr/bin/pkexec' || p === specificPath
+    )
+    mocks.lstat.mockImplementation(async (p: string) => {
+      if (p === blessedPath) {
+        if (!blessedPayload) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+        return {
+          isFile: () => true,
+          isDirectory: () => false,
+          isSymbolicLink: () => false,
+          uid: 0,
+          mode: 0o100755,
+          size: blessedPayload.length,
+          ino: blessedIno,
+          mtimeMs: 1000 + blessedIno
+        }
+      }
+      if (p === specificPath) {
+        return {
+          isFile: () => true,
+          isDirectory: () => false,
+          isSymbolicLink: () => false,
+          uid: 1000,
+          mode: 0o100755,
+          size: 16,
+          ino: 202,
+          mtimeMs: 2000
+        }
+      }
+      return {
+        isFile: () => p === HELPER_PATH,
+        isDirectory: () => p !== HELPER_PATH,
+        isSymbolicLink: () => false,
+        uid: 0,
+        mode: p === HELPER_PATH ? 0o100755 : 0o040755
+      }
+    })
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p === specificPath) return Buffer.from('mihomo-v1.19.26!')
+      if (p === blessedPath && blessedPayload) return blessedPayload
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    })
+
+    // First-time install with mihomo-specific selected: single Polkit prompt runs `install --specific-core`
+    mocks.helperIsReady.mockResolvedValue(false)
+    mocks.execFile.mockImplementation((_file, args: string[], _opts, cb) => {
+      const done = typeof _opts === 'function' ? _opts : cb
+      if (args.includes('install') && args.includes('--specific-core')) {
+        blessedPayload = Buffer.from('mihomo-v1.19.26!')
+        blessedIno++
+        mocks.helperIsReady.mockResolvedValue(true)
+      } else if (args.includes('authorize-core')) {
+        blessedPayload = Buffer.from('mihomo-v1.19.27!')
+        blessedIno++
+      }
+      done(null, { stdout: '', stderr: '' })
+    })
+
+    const { checkMihomoCorePermissions, getTunElevationStatus, grantTunPermissions } =
+      await import('./permissions')
+    await expect(checkMihomoCorePermissions()).resolves.toBe(false)
+    await grantTunPermissions()
+    expect(mocks.execFile).toHaveBeenCalledTimes(1)
+    expect(mocks.execFile.mock.calls[0][1]).toEqual([
+      HELPER_PATH,
+      'install',
+      '--specific-core',
+      specificPath
+    ])
+    await expect(checkMihomoCorePermissions()).resolves.toBe(true)
+    await expect(getTunElevationStatus()).resolves.toMatchObject({
+      mode: 'service',
+      authorized: true
+    })
+
+    // Downloading a new specific version while helper is already ready runs `authorize-core`
+    mocks.execFile.mockClear()
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p === specificPath) return Buffer.from('mihomo-v1.19.27!')
+      if (p === blessedPath && blessedPayload) return blessedPayload
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    })
+    // Update stat mtime/ino for new download
+    const prevLstat = mocks.lstat.getMockImplementation()
+    mocks.lstat.mockImplementation(async (p: string) => {
+      if (p === specificPath) {
+        return {
+          isFile: () => true,
+          isDirectory: () => false,
+          isSymbolicLink: () => false,
+          uid: 1000,
+          mode: 0o100755,
+          size: 16,
+          ino: 203,
+          mtimeMs: 3000
+        }
+      }
+      if (!prevLstat) throw new Error('missing prevLstat')
+      return prevLstat(p)
+    })
+    await expect(checkMihomoCorePermissions()).resolves.toBe(false)
+    await grantTunPermissions()
+    expect(mocks.execFile).toHaveBeenCalledTimes(1)
+    expect(mocks.execFile.mock.calls[0][1]).toEqual([HELPER_PATH, 'authorize-core', specificPath])
+    await expect(checkMihomoCorePermissions()).resolves.toBe(true)
+
+    // 2. Unprivileged user-directory install ($HOME/.local, helper owned by uid 1000) -> capability (setcap) fallback + revokeTunPermissions
+    mocks.execFile.mockClear()
     mocks.existsSync.mockImplementation(
       (p: string) =>
         p === '/run/systemd/system' ||
@@ -190,6 +304,13 @@ describe('grantTunPermissions', () => {
         p === '/usr/sbin/getcap' ||
         p === '/usr/bin/pkexec'
     )
+    mocks.lstat.mockResolvedValue({
+      isFile: () => true,
+      isDirectory: () => false,
+      isSymbolicLink: () => false,
+      uid: 1000,
+      mode: 0o100755
+    })
     let granted = false
     mocks.execFile.mockImplementation(
       (file: string, args: string[], _opts: unknown, cb: unknown) => {
@@ -200,14 +321,14 @@ describe('grantTunPermissions', () => {
         if (file.endsWith('getcap')) {
           done(null, {
             stdout: granted
-              ? `${SPECIFIC_CORE_DIR}/mihomo-specific cap_net_bind_service,cap_net_admin,cap_net_raw=ep\n`
+              ? `${specificPath} cap_net_bind_service,cap_net_admin,cap_net_raw=ep\n`
               : '',
             stderr: ''
           })
           return
         }
         if (file.endsWith('pkexec') && args[0].endsWith('setcap')) {
-          granted = true
+          granted = args[1] !== '-r'
           done(null, { stdout: '', stderr: '' })
           return
         }
@@ -215,19 +336,22 @@ describe('grantTunPermissions', () => {
       }
     )
 
-    const { grantTunPermissions } = await import('./permissions')
     await grantTunPermissions()
-
     expect(mocks.execFile).toHaveBeenCalledWith(
       '/usr/bin/pkexec',
-      [
-        '/usr/sbin/setcap',
-        'cap_net_admin,cap_net_raw,cap_net_bind_service=+ep',
-        `${SPECIFIC_CORE_DIR}/mihomo-specific`
-      ],
+      ['/usr/sbin/setcap', 'cap_net_admin,cap_net_raw,cap_net_bind_service=+ep', specificPath],
       expect.any(Object),
       expect.any(Function)
     )
+    const { revokeTunPermissions } = await import('./permissions')
+    await revokeTunPermissions()
+    expect(mocks.execFile).toHaveBeenCalledWith(
+      '/usr/bin/pkexec',
+      ['/usr/sbin/setcap', '-r', specificPath],
+      expect.any(Object),
+      expect.any(Function)
+    )
+    expect(granted).toBe(false)
   })
 })
 
@@ -682,11 +806,15 @@ describe('LinuxElevation helpers and fallback chain', () => {
     await expect(uninstallTunService()).rejects.toThrow('untrusted helper binary')
     expect(mocks.execFile).not.toHaveBeenCalled()
 
-    // Capability mode (`mihomo-specific`) must not ping/wake the socket-activated helper
+    // Capability mode (user-owned install) must not ping/wake the socket-activated helper or expose serviceInstalled
+    mocks.existsSync.mockImplementation(
+      (p: string) => p === '/etc/systemd/system/clash-party-helper.socket'
+    )
     mocks.getAppConfig.mockResolvedValue({ core: 'mihomo-specific' })
     mocks.execFile.mockImplementation((_f, _a, _o, cb) => cb(null, { stdout: '', stderr: '' }))
     const status = await getTunElevationStatus()
     expect(status.mode).toBe('capability')
+    expect(status.serviceInstalled).toBe(false)
     expect(mocks.helperIsReady).not.toHaveBeenCalled()
   })
 

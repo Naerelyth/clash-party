@@ -128,6 +128,7 @@ vi.mock('./helperClient', () => ({
   defaultHelperClient: h.helperClient
 }))
 vi.mock('./linuxElevation', () => ({
+  BLESSED_SPECIFIC_CORE_DIR: '/var/lib/clash-party/cores',
   hasCoreCapabilities: h.hasCoreCapabilities,
   isElevationCancelledError: vi.fn(() => false),
   submitSudoPassword: vi.fn()
@@ -137,7 +138,11 @@ vi.mock('./permissions', () => ({
   checkAdminRestartForTun: vi.fn(),
   getSessionAdminStatus: () => false,
   isBundledHelperCore: (core: string) => ['mihomo', 'mihomo-alpha', 'mihomo-smart'].includes(core),
+  isValidCoreName: (core: string) =>
+    ['mihomo', 'mihomo-alpha', 'mihomo-smart', 'mihomo-specific'].includes(core),
+  isLinuxServiceCoreAuthorized: () => h.helperClient.isReady('/test/helper/clash-party-helper'),
   resolveLinuxTunMode: h.resolveLinuxTunMode,
+  revokeTunPermissions: vi.fn(),
   uninstallTunService: h.uninstallLinuxTunService,
   validateTunPermissionsOnStartup: h.validateTunPermissionsOnStartup
 }))

@@ -114,6 +114,7 @@ const validInvokeChannels = [
   'showErrorDialog',
   'getTunElevationStatus',
   'uninstallTunService',
+  'revokeTunPermissions',
   'submitSudoPassword',
   'openUWPTool',
   'setupFirewall',

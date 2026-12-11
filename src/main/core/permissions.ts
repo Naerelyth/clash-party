@@ -19,12 +19,14 @@ import {
 import { managerLogger } from '../utils/logger'
 import { mainWindow } from '../window'
 import { checkAdminPrivileges } from './admin'
-import { defaultHelperClient, type BundledHelperCoreName } from './helperClient'
+import { defaultHelperClient, type HelperCoreName } from './helperClient'
 import {
   grantCoreCapabilities,
   hasCoreCapabilities,
   isPathOnNosuidMount,
   isRootOwnedSecureBinary,
+  isSpecificCoreBlessed,
+  revokeCoreCapabilities,
   runElevatedLinuxCommand
 } from './linuxElevation'
 import { isInaccessibleCoreProcess, parseWindowsCorePids } from './process'
@@ -32,9 +34,9 @@ import { isInaccessibleCoreProcess, parseWindowsCorePids } from './process'
 const execPromise = promisify(exec)
 const execFilePromise = promisify(execFile)
 
-// 内核名称白名单：Helper 仅允许随包安装的 3 个只读内核；用户目录的 mihomo-specific 在 Linux 下走 setcap
-export const ALLOWED_HELPER_CORES = ['mihomo', 'mihomo-alpha', 'mihomo-smart'] as const
-export const ALLOWED_CORES = [...ALLOWED_HELPER_CORES, 'mihomo-specific'] as const
+// 内核名称白名单：随包内核位于 sidecar，mihomo-specific 在 systemd 服务模式下经授权拷贝至 /var/lib/clash-party/cores
+export const ALLOWED_BUNDLED_CORES = ['mihomo', 'mihomo-alpha', 'mihomo-smart'] as const
+export const ALLOWED_CORES = [...ALLOWED_BUNDLED_CORES, 'mihomo-specific'] as const
 type AllowedCore = (typeof ALLOWED_CORES)[number]
 type StopCoreBeforeAdminRestart = (force?: boolean) => Promise<void>
 
@@ -51,11 +53,11 @@ export function setStopCoreBeforeAdminRestart(stopCore: StopCoreBeforeAdminResta
   stopCoreBeforeAdminRestart = stopCore
 }
 
-export function isBundledHelperCore(core: string): core is BundledHelperCoreName {
-  return (ALLOWED_HELPER_CORES as readonly string[]).includes(core)
+export function isBundledHelperCore(core: string): core is (typeof ALLOWED_BUNDLED_CORES)[number] {
+  return (ALLOWED_BUNDLED_CORES as readonly string[]).includes(core)
 }
 
-export function isValidCoreName(core: string): core is AllowedCore {
+export function isValidCoreName(core: string): core is AllowedCore & HelperCoreName {
   return ALLOWED_CORES.includes(core as AllowedCore)
 }
 
@@ -124,10 +126,10 @@ export interface TunElevationStatus {
 }
 
 export async function resolveLinuxTunMode(core: string, corePath: string): Promise<LinuxTunMode> {
-  if (isBundledHelperCore(core) && existsSync('/run/systemd/system')) {
+  if (isValidCoreName(core) && existsSync('/run/systemd/system')) {
     const [helperSecure, coreSecure] = await Promise.all([
       isRootOwnedSecureBinary(linuxHelperPath()),
-      isRootOwnedSecureBinary(corePath)
+      core === 'mihomo-specific' ? Promise.resolve(true) : isRootOwnedSecureBinary(corePath)
     ])
     if (helperSecure && coreSecure) {
       return 'service'
@@ -138,6 +140,16 @@ export async function resolveLinuxTunMode(core: string, corePath: string): Promi
     return 'unsupported'
   }
   return 'capability'
+}
+
+export async function isLinuxServiceCoreAuthorized(
+  core: string,
+  corePath: string
+): Promise<boolean> {
+  if (core === 'mihomo-specific' && !(await isSpecificCoreBlessed(corePath))) {
+    return false
+  }
+  return defaultHelperClient.isReady(linuxHelperPath())
 }
 
 export async function checkMihomoCorePermissions(): Promise<boolean> {
@@ -156,7 +168,7 @@ export async function checkMihomoCorePermissions(): Promise<boolean> {
     if (process.platform === 'linux') {
       const mode = await resolveLinuxTunMode(core, corePath)
       if (mode === 'service') {
-        return await defaultHelperClient.isReady(linuxHelperPath())
+        return await isLinuxServiceCoreAuthorized(core, corePath)
       }
       if (mode === 'capability') {
         return await hasCoreCapabilities(corePath)
@@ -352,10 +364,31 @@ export async function grantTunPermissions(): Promise<void> {
 
     if (mode === 'service') {
       const helperPath = linuxHelperPath()
-      if (await defaultHelperClient.isReady(helperPath)) {
-        return
+      if (core === 'mihomo-specific') {
+        if (!existsSync(corePath)) {
+          throw new Error(`Specific core binary does not exist: ${corePath}`)
+        }
+        const [helperReady, blessed] = await Promise.all([
+          defaultHelperClient.isReady(helperPath),
+          isSpecificCoreBlessed(corePath)
+        ])
+        if (helperReady && blessed) {
+          return
+        }
+        if (helperReady) {
+          await runElevatedLinuxCommand(helperPath, ['authorize-core', corePath])
+        } else {
+          await runElevatedLinuxCommand(helperPath, ['install', '--specific-core', corePath])
+        }
+        if (!(await isSpecificCoreBlessed(corePath))) {
+          throw new Error('Failed to verify authorized specific core binary')
+        }
+      } else {
+        if (await defaultHelperClient.isReady(helperPath)) {
+          return
+        }
+        await runElevatedLinuxCommand(helperPath, ['install'])
       }
-      await runElevatedLinuxCommand(helperPath, ['install'])
       const deadline = Date.now() + 6000
       while (Date.now() < deadline) {
         if (await defaultHelperClient.isReady(helperPath)) {
@@ -399,22 +432,21 @@ export async function getTunElevationStatus(): Promise<TunElevationStatus> {
     const helperPath = linuxHelperPath()
     const mode = await resolveLinuxTunMode(core, corePath)
     if (mode === 'service') {
-      const helperReady = await defaultHelperClient.isReady(helperPath)
+      const [helperReady, specificBlessed] = await Promise.all([
+        defaultHelperClient.isReady(helperPath),
+        core === 'mihomo-specific' ? isSpecificCoreBlessed(corePath) : Promise.resolve(true)
+      ])
       return {
         platform: 'linux',
         core,
         mode: 'service',
-        authorized: helperReady,
+        authorized: helperReady && specificBlessed,
         serviceInstalled: helperReady || existsSync('/etc/systemd/system/clash-party-helper.socket')
       }
     }
 
-    // Outside `service` mode, never wake the root helper via socket activation;
-    // only offer service uninstallation if the socket exists AND our helper binary is root-owned secure.
-    const serviceInstalled =
-      existsSync('/etc/systemd/system/clash-party-helper.socket') &&
-      (await isRootOwnedSecureBinary(helperPath))
-
+    // Outside `service` mode (e.g. $HOME/.local or non-systemd), never wake the root helper
+    // or mix systemd service uninstallation into file-capability authorization.
     if (mode === 'capability') {
       const authorized = await hasCoreCapabilities(corePath)
       return {
@@ -422,7 +454,7 @@ export async function getTunElevationStatus(): Promise<TunElevationStatus> {
         core,
         mode: 'capability',
         authorized,
-        serviceInstalled
+        serviceInstalled: false
       }
     }
     return {
@@ -430,7 +462,7 @@ export async function getTunElevationStatus(): Promise<TunElevationStatus> {
       core,
       mode: 'unsupported',
       authorized: false,
-      serviceInstalled
+      serviceInstalled: false
     }
   }
 
@@ -444,6 +476,17 @@ export async function uninstallTunService(): Promise<void> {
     throw new Error('Cannot uninstall TUN service from an untrusted helper binary path')
   }
   await runElevatedLinuxCommand(helperPath, ['uninstall'])
+}
+
+export async function revokeTunPermissions(): Promise<void> {
+  if (process.platform !== 'linux') return
+  const { core = 'mihomo' } = await getAppConfig()
+  if (!isValidCoreName(core)) {
+    throw new Error(`Invalid core name: ${core}. Allowed values: ${ALLOWED_CORES.join(', ')}`)
+  }
+  const corePath = mihomoCorePath(core)
+  validateCorePath(corePath)
+  await revokeCoreCapabilities(corePath)
 }
 
 export async function restartAsAdmin(forTun: boolean = true): Promise<void> {

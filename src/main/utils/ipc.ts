@@ -81,6 +81,7 @@ import {
   showErrorDialog,
   getTunElevationStatus,
   uninstallTunService,
+  revokeTunPermissions,
   submitSudoPassword
 } from '../core/manager'
 import { triggerSysProxy } from '../sys/sysproxy'
@@ -382,6 +383,7 @@ const asyncHandlers: Record<string, AsyncFn> = {
   showErrorDialog,
   getTunElevationStatus,
   uninstallTunService,
+  revokeTunPermissions,
   openUWPTool,
   setupFirewall,
   copyEnv,
