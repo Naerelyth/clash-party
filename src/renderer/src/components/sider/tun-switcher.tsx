@@ -36,6 +36,9 @@ const TunSwitcher: React.FC<Props> = (props) => {
   const { controledMihomoConfig, patchControledMihomoConfig } = useControledMihomoConfig()
   const { tun } = controledMihomoConfig || {}
   const { enable } = tun || {}
+  const [pendingEnable, setPendingEnable] = React.useState<boolean | null>(null)
+  const togglingRef = React.useRef(false)
+  const effectiveEnable = pendingEnable ?? enable ?? false
   const {
     attributes,
     listeners,
@@ -47,63 +50,71 @@ const TunSwitcher: React.FC<Props> = (props) => {
     id: 'tun'
   })
   const transform = tf ? { x: tf.x, y: tf.y, scaleX: 1, scaleY: 1 } : null
-  const onChange = async (enable: boolean): Promise<void> => {
-    updateTrayIconImmediate(sysProxyEnabled, enable)
-    if (enable) {
-      try {
-        // 检查内核权限
-        const hasPermissions = await checkMihomoCorePermissions()
+  const onChange = async (nextEnable: boolean): Promise<void> => {
+    if (togglingRef.current) return
+    togglingRef.current = true
+    setPendingEnable(nextEnable)
+    updateTrayIconImmediate(sysProxyEnabled, nextEnable)
 
-        if (!hasPermissions) {
-          if (window.electron.process.platform === 'win32') {
-            const confirmed = await showTunPermissionDialog()
-            if (confirmed) {
-              try {
-                const notification = new Notification(t('tun.permissions.restarting'))
-                await restartAsAdmin()
-                notification.close()
-                return
-              } catch (error) {
-                console.error('Failed to restart as admin:', error)
-                await showErrorDialog(t('tun.permissions.failed'), String(error))
+    try {
+      if (nextEnable) {
+        try {
+          // 检查内核权限
+          const hasPermissions = await checkMihomoCorePermissions()
+
+          if (!hasPermissions) {
+            if (window.electron.process.platform === 'win32') {
+              const confirmed = await showTunPermissionDialog()
+              if (confirmed) {
+                try {
+                  const notification = new Notification(t('tun.permissions.restarting'))
+                  await restartAsAdmin()
+                  notification.close()
+                  return
+                } catch (error) {
+                  console.error('Failed to restart as admin:', error)
+                  await showErrorDialog(t('tun.permissions.failed'), String(error))
+                  updateTrayIconImmediate(sysProxyEnabled, false)
+                  return
+                }
+              } else {
                 updateTrayIconImmediate(sysProxyEnabled, false)
                 return
               }
             } else {
-              updateTrayIconImmediate(sysProxyEnabled, false)
-              return
-            }
-          } else {
-            // macOS/Linux下尝试自动获取权限
-            try {
-              await requestTunPermissions()
-            } catch (error) {
-              const message = String(error)
-              if (!message.includes('Authentication cancelled')) {
-                console.warn('Permission grant failed:', error)
-                await showErrorDialog(t('tun.permissions.failed'), message)
+              // macOS/Linux下尝试自动获取权限
+              try {
+                await requestTunPermissions()
+              } catch (error) {
+                const message = String(error)
+                if (!message.includes('Authentication cancelled')) {
+                  console.warn('Permission grant failed:', error)
+                  await showErrorDialog(t('tun.permissions.failed'), message)
+                }
+                updateTrayIconImmediate(sysProxyEnabled, false)
+                return
               }
-              updateTrayIconImmediate(sysProxyEnabled, false)
-              return
             }
           }
+        } catch (error) {
+          console.warn('Permission check failed:', error)
         }
-      } catch (error) {
-        console.warn('Permission check failed:', error)
-      }
 
-      await patchControledMihomoConfig({ tun: { enable }, dns: { enable: true } })
-      if (enable) {
-        const autoRunEnabled = await checkAutoRun()
-        if (autoRunEnabled) {
-          await enableAutoRun()
-        }
+        await patchControledMihomoConfig({ tun: { enable: true }, dns: { enable: true } })
+        void checkAutoRun()
+          .then((autoRunEnabled) => (autoRunEnabled ? enableAutoRun() : undefined))
+          .catch((error) => {
+            console.warn('Auto-run sync failed:', error)
+          })
+      } else {
+        await patchControledMihomoConfig({ tun: { enable: false } })
       }
-    } else {
-      await patchControledMihomoConfig({ tun: { enable } })
+      window.electron.ipcRenderer.send('updateFloatingWindow')
+      window.electron.ipcRenderer.send('updateTrayMenu')
+    } finally {
+      togglingRef.current = false
+      setPendingEnable(null)
     }
-    window.electron.ipcRenderer.send('updateFloatingWindow')
-    window.electron.ipcRenderer.send('updateTrayMenu')
   }
 
   if (iconOnly) {
@@ -117,8 +128,8 @@ const TunSwitcher: React.FC<Props> = (props) => {
       >
         <BorderSwitch
           aria-label={t('sider.cards.tun')}
-          isShowBorder={match && enable}
-          isSelected={enable ?? false}
+          isShowBorder={match && effectiveEnable}
+          isSelected={effectiveEnable}
           onValueChange={onChange}
         />
       </SiderItem>
@@ -155,8 +166,8 @@ const TunSwitcher: React.FC<Props> = (props) => {
               />
             </Button>
             <BorderSwitch
-              isShowBorder={match && enable}
-              isSelected={enable ?? false}
+              isShowBorder={match && effectiveEnable}
+              isSelected={effectiveEnable}
               onValueChange={onChange}
             />
           </div>
