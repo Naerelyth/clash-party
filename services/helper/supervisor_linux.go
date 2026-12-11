@@ -263,6 +263,7 @@ type supervisorConfig struct {
 	TrustedRoot      string
 	TrustedUID       uint32
 	RunDir           string
+	UnitDir          string
 	Owner            userAccount
 	Logger           *diagLogger
 	StopGrace        time.Duration

@@ -32,9 +32,10 @@ describe('HelperClient and HelperCoreLauncher over real Unix domain socket', () 
     }
   })
 
-  it('checks readiness (deleted binary, protocol version) and retries once on 503 shutting_down', async () => {
+  it('checks readiness (deleted binary, unit freshness, protocol version) and retries once on 503 shutting_down', async () => {
     let pingCount = 0
     let executableDeleted = false
+    let unitUpToDate = true
     const srv = http.createServer((req, res) => {
       if (req.url === '/ping') {
         pingCount++
@@ -46,10 +47,11 @@ describe('HelperClient and HelperCoreLauncher over real Unix domain socket', () 
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(
           JSON.stringify({
-            protocolVersion: 2,
+            protocolVersion: 1,
             helperVersion: '2.0.5',
             executablePath: '/opt/clash-party/resources/helper/clash-party-helper',
             executableDeleted,
+            unitUpToDate,
             platform: 'linux',
             ownerUid: 1000,
             ownerGid: 1000,
@@ -72,6 +74,13 @@ describe('HelperClient and HelperCoreLauncher over real Unix domain socket', () 
       client.isReady('/opt/clash-party/resources/helper/clash-party-helper')
     ).resolves.toBe(true)
     expect(pingCount).toBe(2)
+
+    // Stale systemd unit on disk -> not ready even when binary and protocol match
+    unitUpToDate = false
+    await expect(
+      client.isReady('/opt/clash-party/resources/helper/clash-party-helper')
+    ).resolves.toBe(false)
+    unitUpToDate = true
 
     // Upgraded package where old in-memory binary is marked (deleted) -> not ready
     executableDeleted = true

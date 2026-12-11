@@ -58,6 +58,7 @@ if [[ "$uninstall" == true ]]; then
                 systemctl reset-failed clash-party-helper.socket clash-party-helper.service >/dev/null 2>&1 || true
             fi
             rm -f /run/clash-party/helper.sock
+            rmdir /run/clash-party/core-* >/dev/null 2>&1 || true
             rmdir /run/clash-party >/dev/null 2>&1 || true
         else
             echo "Note: clash-party-helper systemd units still reference $app_dir. Remove them as root if no longer needed." >&2

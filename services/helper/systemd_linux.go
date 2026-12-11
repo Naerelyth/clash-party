@@ -111,6 +111,21 @@ func checkExistingUnitOwner(servicePath string, targetOwnerUID uint32) error {
 	return nil
 }
 
+func areInstalledUnitsUpToDate(unitDir, helperExe string, ownerUID, ownerGID uint32) bool {
+	if unitDir == "" {
+		return true
+	}
+	socketRaw, err := os.ReadFile(filepath.Join(unitDir, socketUnitName))
+	if err != nil || string(socketRaw) != renderSocketUnit(ownerGID) {
+		return false
+	}
+	serviceRaw, err := os.ReadFile(filepath.Join(unitDir, serviceUnitName))
+	if err != nil || string(serviceRaw) != renderServiceUnit(helperExe, ownerUID, ownerGID) {
+		return false
+	}
+	return true
+}
+
 func resolveInvokerOwnerUID() (uint32, error) {
 	for _, key := range []string{"PKEXEC_UID", "SUDO_UID", "CLASH_PARTY_HELPER_OWNER_UID"} {
 		raw := strings.TrimSpace(os.Getenv(key))
@@ -242,6 +257,11 @@ func runUninstall() error {
 	_ = os.Remove(filepath.Join(systemdUnitDir, serviceUnitName))
 	_ = exec.Command("systemctl", "daemon-reload").Run()
 	_ = os.Remove(helperSocketPath)
+	if matches, err := filepath.Glob(filepath.Join(helperRuntimeDir, "core-*")); err == nil {
+		for _, m := range matches {
+			_ = os.Remove(m)
+		}
+	}
 	_ = os.Remove(helperRuntimeDir)
 	return nil
 }

@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	protocolVersion = 2
+	protocolVersion = 1
 	protocolHeader  = "X-Clash-Party-Helper-Protocol"
 	maxJSONBodySize = 16 * 1024
 )
@@ -26,6 +26,7 @@ type pingResponse struct {
 	HelperVersion     string   `json:"helperVersion"`
 	ExecutablePath    string   `json:"executablePath"`
 	ExecutableDeleted bool     `json:"executableDeleted"`
+	UnitUpToDate      bool     `json:"unitUpToDate"`
 	Platform          string   `json:"platform"`
 	OwnerUID          uint32   `json:"ownerUid"`
 	OwnerGID          uint32   `json:"ownerGid"`

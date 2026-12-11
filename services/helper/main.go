@@ -61,6 +61,7 @@ func runServe(args []string) error {
 		trustedRoot = "/"
 		trustedUID  = uint32(0)
 		runDir      = helperRuntimeDir
+		unitDir     = systemdUnitDir
 		ownerUID    uint32
 	)
 
@@ -68,6 +69,7 @@ func runServe(args []string) error {
 		ownerUID = uint32(os.Getuid())
 		trustedUID = ownerUID
 		runDir = filepath.Dir(devSocket)
+		unitDir = ""
 		unixLn, err = listenDevUnixSocket(devSocket)
 		if err != nil {
 			return err
@@ -128,6 +130,7 @@ func runServe(args []string) error {
 		TrustedRoot: trustedRoot,
 		TrustedUID:  trustedUID,
 		RunDir:      runDir,
+		UnitDir:     unitDir,
 	}, idleTimeout, logger)
 
 	return srv.Serve(unixLn)

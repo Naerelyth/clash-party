@@ -5,7 +5,7 @@ import type { ControllerEndpoint } from './controller'
 import { createLineBuffer, DEFAULT_CORE_LOG_LINE_LIMIT } from './coreLog'
 
 export const LINUX_HELPER_SOCKET_PATH = '/run/clash-party/helper.sock'
-export const HELPER_PROTOCOL_VERSION = 2
+export const HELPER_PROTOCOL_VERSION = 1
 
 export type BundledHelperCoreName = 'mihomo' | 'mihomo-alpha' | 'mihomo-smart'
 
@@ -14,6 +14,7 @@ export interface HelperPingResponse {
   helperVersion: string
   executablePath: string
   executableDeleted: boolean
+  unitUpToDate?: boolean
   platform: string
   ownerUid: number
   ownerGid: number
@@ -211,7 +212,11 @@ export function createHelperClient(socketPath = LINUX_HELPER_SOCKET_PATH): Helpe
     async isReady(expectedExecutablePath?: string) {
       try {
         const info = await requestJson<HelperPingResponse>('GET', '/ping', undefined, 3000)
-        if (info.protocolVersion !== HELPER_PROTOCOL_VERSION || info.executableDeleted) {
+        if (
+          info.protocolVersion !== HELPER_PROTOCOL_VERSION ||
+          info.executableDeleted ||
+          !info.unitUpToDate
+        ) {
           return false
         }
         if (

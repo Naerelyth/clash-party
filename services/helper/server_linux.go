@@ -241,11 +241,18 @@ func (hs *helperServer) Handler() http.Handler {
 
 func (hs *helperServer) handlePing(w http.ResponseWriter, _ *http.Request) {
 	exePath, deleted := readSelfExecutable(hs.supervisor.cfg.HelperExe)
+	unitUpToDate := areInstalledUnitsUpToDate(
+		hs.supervisor.cfg.UnitDir,
+		hs.supervisor.cfg.HelperExe,
+		hs.owner.UID,
+		hs.owner.GID,
+	)
 	writeJSON(w, http.StatusOK, pingResponse{
 		ProtocolVersion:   protocolVersion,
 		HelperVersion:     hs.version,
 		ExecutablePath:    exePath,
 		ExecutableDeleted: deleted,
+		UnitUpToDate:      unitUpToDate,
 		Platform:          "linux",
 		OwnerUID:          hs.owner.UID,
 		OwnerGID:          hs.owner.GID,

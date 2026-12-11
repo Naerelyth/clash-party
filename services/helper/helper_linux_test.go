@@ -60,9 +60,26 @@ func TestSystemdUnitRenderingAndCrossUserProtection(t *testing.T) {
 		t.Fatalf("service unit must not restrict root euid/capabilities needed by Polkit resolvectl and signal delivery:\n%s", svcUnit)
 	}
 
-	unitFile := filepath.Join(t.TempDir(), "clash-party-helper.service")
+	unitDir := t.TempDir()
+	sockFile := filepath.Join(unitDir, socketUnitName)
+	unitFile := filepath.Join(unitDir, serviceUnitName)
+	if err := os.WriteFile(sockFile, []byte(sockUnit), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(unitFile, []byte(svcUnit), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	if !areInstalledUnitsUpToDate(unitDir, `/opt/clash party/100%/helper`, 1000, 1000) {
+		t.Fatalf("expected matching socket and service units to report unitUpToDate=true")
+	}
+	if areInstalledUnitsUpToDate(unitDir, `/opt/clash party/100%/helper`, 1000, 1001) {
+		t.Fatalf("expected mismatched gid unit to report unitUpToDate=false")
+	}
+	if err := os.WriteFile(unitFile, []byte(svcUnit+"NoNewPrivileges=yes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if areInstalledUnitsUpToDate(unitDir, `/opt/clash party/100%/helper`, 1000, 1000) {
+		t.Fatalf("expected stale unit content to report unitUpToDate=false")
 	}
 	if gotUID, found, err := readInstalledUnitOwnerUID(unitFile); err != nil || !found || gotUID != 1000 {
 		t.Fatalf("expected installed unit owner uid 1000, got uid=%d found=%v err=%v", gotUID, found, err)
@@ -230,7 +247,7 @@ func TestHelperEndToEndLifecycleEventsWatchdogAndIdleExit(t *testing.T) {
 	var ping pingResponse
 	_ = json.NewDecoder(pingResp.Body).Decode(&ping)
 	pingResp.Body.Close()
-	if ping.ProtocolVersion != protocolVersion || ping.OwnerUID != uint32(os.Getuid()) {
+	if ping.ProtocolVersion != 1 || !ping.UnitUpToDate || ping.OwnerUID != uint32(os.Getuid()) {
 		t.Fatalf("unexpected ping response: %+v", ping)
 	}
 

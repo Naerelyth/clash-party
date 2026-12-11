@@ -32,5 +32,6 @@ post_remove() {
         systemctl reset-failed clash-party-helper.socket clash-party-helper.service 2>/dev/null || true
     fi
     rm -f /run/clash-party/helper.sock
+    rmdir /run/clash-party/core-* 2>/dev/null || true
     rmdir /run/clash-party 2>/dev/null || true
 }
