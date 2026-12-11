@@ -76,6 +76,7 @@ import {
   isBundledHelperCore,
   resolveLinuxTunMode,
   setStopCoreBeforeAdminRestart,
+  uninstallTunService as uninstallLinuxTunService,
   validateTunPermissionsOnStartup
 } from './permissions'
 import {
@@ -105,8 +106,7 @@ export {
   showErrorDialog,
   checkTunPermissions,
   manualGrantCorePermition,
-  getTunElevationStatus,
-  uninstallTunService
+  getTunElevationStatus
 } from './permissions'
 export { isElevationCancelledError, submitSudoPassword } from './linuxElevation'
 
@@ -1649,4 +1649,29 @@ export async function checkProfileConfig(
 // 权限检查入口（从 permissions.ts 调用）
 export async function checkAdminRestartForTun(): Promise<void> {
   await checkAdminRestartForTunWithRestart(restartCore)
+}
+
+export async function uninstallTunService(): Promise<void> {
+  if (process.platform !== 'linux') return
+  const [{ core = 'mihomo' }, { tun }] = await Promise.all([
+    getAppConfig(),
+    getControledMihomoConfig()
+  ])
+  const { mode } = await resolveLinuxTunMode(core, mihomoCorePath(core))
+  const usingService = mode === 'service' || activeLease?.owner === 'helper'
+  const wasRunning = hasCoreProcess()
+
+  if (usingService && tun?.enable) {
+    await patchControledMihomoConfig({ tun: { enable: false } })
+    mainWindow?.webContents.send('controledMihomoConfigUpdated')
+    ipcMain.emit('updateTrayMenu')
+  }
+
+  await uninstallLinuxTunService()
+
+  if (pendingRestart) {
+    await pendingRestart
+  } else if (activeLease?.owner === 'helper' || (wasRunning && !hasCoreProcess())) {
+    await restartCore()
+  }
 }

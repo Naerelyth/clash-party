@@ -332,7 +332,15 @@ function createHelperCoreLease(
     async stop(options: CoreStopOptions = {}): Promise<void> {
       running = false
       closeStream()
-      await client.stop(sessionId, Boolean(options.force), options.timeoutMs)
+      try {
+        await client.stop(sessionId, Boolean(options.force), options.timeoutMs)
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code
+        if (code === 'ENOENT' || code === 'ECONNREFUSED') {
+          return
+        }
+        throw error
+      }
     },
     async detach(): Promise<boolean> {
       await client.detach(sessionId)

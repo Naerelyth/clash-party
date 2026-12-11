@@ -1,13 +1,19 @@
-import { Button, Input, Switch, Tab, Tabs } from '@heroui/react'
+import { Button, Chip, Input, Switch, Tab, Tabs } from '@heroui/react'
 import BasePage from '@renderer/components/base/base-page'
 import { showErrorSync } from '@renderer/utils/error-display'
 import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
-import { grantTunPermissions, restartCore, setupFirewall } from '@renderer/utils/ipc'
+import {
+  getTunElevationStatus,
+  grantTunPermissions,
+  restartCore,
+  setupFirewall,
+  uninstallTunService
+} from '@renderer/utils/ipc'
 import { platform } from '@renderer/utils/init'
 import { ipCIDRValidator } from '@renderer/utils/validate'
-import React, { Key, useState } from 'react'
+import React, { Key, useCallback, useEffect, useState } from 'react'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { MdDeleteForever } from 'react-icons/md'
 import { useTranslation } from 'react-i18next'
@@ -20,6 +26,22 @@ const Tun: React.FC = () => {
   const { autoSetDNS = true } = appConfig || {}
   const { tun } = controledMihomoConfig || {}
   const [loading, setLoading] = useState(false)
+  const [authorizing, setAuthorizing] = useState(false)
+  const [uninstalling, setUninstalling] = useState(false)
+  const [elevationStatus, setElevationStatus] = useState<ITunElevationStatus | null>(null)
+
+  const refreshElevationStatus = useCallback(async (): Promise<void> => {
+    if (platform !== 'linux') return
+    try {
+      setElevationStatus(await getTunElevationStatus())
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshElevationStatus()
+  }, [refreshElevationStatus, appConfig?.core, tun?.enable])
   const {
     device = getDefaultMihomoTunDevice(platform),
     stack = DEFAULT_MIHOMO_TUN_CONFIG.stack,
@@ -158,23 +180,85 @@ const Tun: React.FC = () => {
               </Button>
             </SettingItem>
           )}
+          {platform === 'linux' && elevationStatus && (
+            <SettingItem title={t('tun.linux.modeTitle')} divider>
+              <div className="flex items-center gap-2">
+                <span className="text-sm text-foreground-500">
+                  {elevationStatus.mode === 'service'
+                    ? t('tun.linux.modeService')
+                    : elevationStatus.mode === 'capability'
+                      ? t('tun.linux.modeCapability')
+                      : elevationStatus.reason === 'appimage'
+                        ? t('tun.linux.unsupportedAppImage')
+                        : t('tun.linux.unsupportedNosuid')}
+                </span>
+                <Chip
+                  size="sm"
+                  variant="flat"
+                  color={elevationStatus.authorized ? 'success' : 'warning'}
+                >
+                  {elevationStatus.authorized
+                    ? t('tun.linux.statusAuthorized')
+                    : t('tun.linux.statusUnauthorized')}
+                </Chip>
+              </div>
+            </SettingItem>
+          )}
           {platform !== 'win32' && (
             <SettingItem title={t('tun.core.title')} divider>
-              <Button
-                size="sm"
-                color="primary"
-                onPress={async () => {
-                  try {
-                    await grantTunPermissions()
-                    new Notification(t('tun.notifications.coreAuthSuccess'))
-                    await restartCore()
-                  } catch (e) {
-                    showErrorSync(e, t('common.error.coreAuthFailed'))
-                  }
-                }}
-              >
-                {t('tun.core.auth')}
-              </Button>
+              <div className="flex items-center gap-2">
+                {platform === 'linux' && elevationStatus?.serviceInstalled && (
+                  <Button
+                    size="sm"
+                    variant="flat"
+                    color="danger"
+                    isLoading={uninstalling}
+                    onPress={async () => {
+                      setUninstalling(true)
+                      try {
+                        await uninstallTunService()
+                        new Notification(t('tun.notifications.serviceUninstallSuccess'))
+                      } catch (e) {
+                        if (!String(e).includes('Authentication cancelled')) {
+                          showErrorSync(e, t('common.error.coreAuthFailed'))
+                        }
+                      } finally {
+                        setUninstalling(false)
+                        await refreshElevationStatus()
+                      }
+                    }}
+                  >
+                    {t('tun.linux.uninstallService')}
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  color="primary"
+                  isDisabled={platform === 'linux' && elevationStatus?.mode === 'unsupported'}
+                  isLoading={authorizing}
+                  onPress={async () => {
+                    setAuthorizing(true)
+                    try {
+                      await grantTunPermissions()
+                      new Notification(t('tun.notifications.coreAuthSuccess'))
+                      await restartCore()
+                    } catch (e) {
+                      if (!String(e).includes('Authentication cancelled')) {
+                        showErrorSync(e, t('common.error.coreAuthFailed'))
+                      }
+                    } finally {
+                      setAuthorizing(false)
+                      await refreshElevationStatus()
+                    }
+                  }}
+                >
+                  {platform === 'linux' &&
+                  elevationStatus?.mode === 'service' &&
+                  !elevationStatus.authorized
+                    ? t('tun.linux.installService')
+                    : t('tun.core.auth')}
+                </Button>
+              </div>
             </SettingItem>
           )}
           {platform === 'darwin' && (

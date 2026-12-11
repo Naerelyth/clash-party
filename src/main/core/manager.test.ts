@@ -30,6 +30,7 @@ const h = vi.hoisted(() => ({
   warn: vi.fn(),
   existsSync: vi.fn<(p: string) => boolean>(),
   resolveLinuxTunMode: vi.fn(),
+  uninstallLinuxTunService: vi.fn(),
   validateTunPermissionsOnStartup: vi.fn(),
   hasCoreCapabilities: vi.fn(),
   safeShowErrorBox: vi.fn(),
@@ -137,6 +138,7 @@ vi.mock('./permissions', () => ({
   getSessionAdminStatus: () => false,
   isBundledHelperCore: (core: string) => ['mihomo', 'mihomo-alpha', 'mihomo-smart'].includes(core),
   resolveLinuxTunMode: h.resolveLinuxTunMode,
+  uninstallTunService: h.uninstallLinuxTunService,
   validateTunPermissionsOnStartup: h.validateTunPermissionsOnStartup
 }))
 vi.mock('./process', () => ({
@@ -214,6 +216,7 @@ beforeEach(() => {
   h.waitForMihomoLogsConnected.mockReset().mockResolvedValue(true)
   h.existsSync.mockReset().mockReturnValue(false)
   h.resolveLinuxTunMode.mockReset().mockResolvedValue({ mode: 'capability' })
+  h.uninstallLinuxTunService.mockReset().mockResolvedValue(undefined)
   h.validateTunPermissionsOnStartup.mockReset().mockResolvedValue(undefined)
   h.hasCoreCapabilities.mockReset().mockResolvedValue(false)
   h.safeShowErrorBox.mockReset()
@@ -919,6 +922,64 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
     await restarted
 
     await expect(needsCoreRestartForTun()).resolves.toBe(false)
+    await stopCore()
+  })
+
+  it('disables TUN, uninstalls the Linux helper service, and restarts onto DirectCoreLauncher', async () => {
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'info', tun: { enable: true } })
+    h.resolveLinuxTunMode.mockResolvedValue({ mode: 'service' })
+    h.helperClient.isReady.mockResolvedValue(true)
+
+    let emitHelperEvent!: (ev: {
+      seq: number
+      ts: number
+      type: 'stdout' | 'stderr' | 'exit'
+      line?: string
+    }) => void
+    h.helperClient.start.mockImplementation(async ({ sessionId }) => ({
+      sessionId,
+      pid: 7070,
+      controller: { type: 'unix', socketPath: '/run/clash-party/core-1000/mihomo-uninstall.sock' }
+    }))
+    h.helperClient.streamEvents.mockImplementation((_sid, { onEvent }) => {
+      emitHelperEvent = onEvent
+      return () => {}
+    })
+
+    const { startCore, stopCore, uninstallTunService } = await import('./manager')
+    const readyPromise = startCore()
+    await vi.waitFor(() => expect(h.helperClient.streamEvents).toHaveBeenCalledTimes(1))
+    emitHelperEvent({
+      seq: 1,
+      ts: Date.now(),
+      type: 'stdout',
+      line: 'RESTful API unix listening at /run/clash-party/core-1000/mihomo-uninstall.sock'
+    })
+    emitHelperEvent({
+      seq: 2,
+      ts: Date.now(),
+      type: 'stdout',
+      line: 'Start initial compatible provider default'
+    })
+    const startPromises = await readyPromise
+    await startPromises[0]
+
+    // Simulate helper service removal during uninstall (socket removed -> ENOENT on stop, helper no longer ready)
+    h.uninstallLinuxTunService.mockImplementation(async () => {
+      h.helperClient.isReady.mockResolvedValue(false)
+      h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'info', tun: { enable: false } })
+      const enoent = Object.assign(new Error('connect ENOENT'), { code: 'ENOENT' })
+      h.helperClient.stop.mockRejectedValueOnce(enoent)
+    })
+
+    const uninstallPromise = uninstallTunService()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+    emitApiReady(coreProcs[0])
+    await uninstallPromise
+
+    expect(h.patchControledMihomoConfig).toHaveBeenCalledWith({ tun: { enable: false } })
+    expect(h.uninstallLinuxTunService).toHaveBeenCalledTimes(1)
+    expect(coreProcs).toHaveLength(1)
     await stopCore()
   })
 })
