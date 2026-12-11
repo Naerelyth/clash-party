@@ -179,7 +179,7 @@ func ensureControllerSocketPath(runBaseDir string, ownerUID, ownerGID uint32, se
 		return "", fmt.Errorf("%s owned by uid %d, want %d", subDirName, st.Uid, ownerUID)
 	}
 
-	if st.Mode&0o777 != 0o700 {
+	if st.Mode&0o7777 != 0o700 {
 		if err := syscall.Fchmod(subFD, 0o700); err != nil {
 			return "", fmt.Errorf("fchmod %s: %w", subDirName, err)
 		}
