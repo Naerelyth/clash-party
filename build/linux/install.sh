@@ -83,8 +83,18 @@ mkdir -p "$(dirname "$app_dir")"
 mv "$staging_dir" "$app_dir"
 trap - EXIT
 
+if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+    chown -R root:root "$app_dir"
+    if [[ -f "$app_dir/chrome-sandbox" ]]; then
+        chmod 4755 "$app_dir/chrome-sandbox" 2>/dev/null || true
+    fi
+fi
+chmod -R go-w "$app_dir"
+
 for dir in "$app_dir" "$app_dir/resources" "$app_dir/resources/sidecar" "$app_dir/resources/helper"; do
-    [[ -d "$dir" ]] && chmod 0755 "$dir"
+    if [[ -d "$dir" ]]; then
+        chmod 0755 "$dir"
+    fi
 done
 for bin in \
     "$app_dir/resources/sidecar/mihomo" \
