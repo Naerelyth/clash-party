@@ -250,6 +250,11 @@ describe('grantTunPermissions', () => {
     const { checkMihomoCorePermissions, getTunElevationStatus, grantTunPermissions } =
       await import('./permissions')
     await expect(checkMihomoCorePermissions()).resolves.toBe(false)
+    await expect(getTunElevationStatus()).resolves.toMatchObject({
+      mode: 'service',
+      authorized: false,
+      serviceReady: false
+    })
     await grantTunPermissions()
     expect(mocks.execFile).toHaveBeenCalledTimes(1)
     expect(mocks.execFile.mock.calls[0][1]).toEqual([
@@ -261,7 +266,8 @@ describe('grantTunPermissions', () => {
     await expect(checkMihomoCorePermissions()).resolves.toBe(true)
     await expect(getTunElevationStatus()).resolves.toMatchObject({
       mode: 'service',
-      authorized: true
+      authorized: true,
+      serviceReady: true
     })
 
     // Downloading a new specific version while helper is already ready runs `authorize-core`
@@ -290,6 +296,11 @@ describe('grantTunPermissions', () => {
       return prevLstat(p)
     })
     await expect(checkMihomoCorePermissions()).resolves.toBe(false)
+    await expect(getTunElevationStatus()).resolves.toMatchObject({
+      mode: 'service',
+      authorized: false,
+      serviceReady: true
+    })
     await grantTunPermissions()
     expect(mocks.execFile).toHaveBeenCalledTimes(1)
     expect(mocks.execFile.mock.calls[0][1]).toEqual([HELPER_PATH, 'authorize-core', specificPath])
@@ -814,7 +825,7 @@ describe('LinuxElevation helpers and fallback chain', () => {
     mocks.execFile.mockImplementation((_f, _a, _o, cb) => cb(null, { stdout: '', stderr: '' }))
     const status = await getTunElevationStatus()
     expect(status.mode).toBe('capability')
-    expect(status.serviceInstalled).toBe(false)
+    expect(status.serviceReady).toBe(false)
     expect(mocks.helperIsReady).not.toHaveBeenCalled()
   })
 

@@ -780,7 +780,7 @@ interface ITunElevationStatus {
   core: string
   mode: 'service' | 'capability' | 'setuid' | 'admin' | 'unsupported'
   authorized: boolean
-  serviceInstalled?: boolean
+  serviceReady?: boolean
 }
 
 interface ISudoPasswordPrompt {

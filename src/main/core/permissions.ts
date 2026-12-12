@@ -122,7 +122,7 @@ export interface TunElevationStatus {
   core: string
   mode: 'service' | 'capability' | 'setuid' | 'admin' | 'unsupported'
   authorized: boolean
-  serviceInstalled?: boolean
+  serviceReady?: boolean
 }
 
 export async function resolveLinuxTunMode(core: string, corePath: string): Promise<LinuxTunMode> {
@@ -441,7 +441,7 @@ export async function getTunElevationStatus(): Promise<TunElevationStatus> {
         core,
         mode: 'service',
         authorized: helperReady && specificBlessed,
-        serviceInstalled: helperReady || existsSync('/etc/systemd/system/clash-party-helper.socket')
+        serviceReady: helperReady
       }
     }
 
@@ -454,7 +454,7 @@ export async function getTunElevationStatus(): Promise<TunElevationStatus> {
         core,
         mode: 'capability',
         authorized,
-        serviceInstalled: false
+        serviceReady: false
       }
     }
     return {
@@ -462,7 +462,7 @@ export async function getTunElevationStatus(): Promise<TunElevationStatus> {
       core,
       mode: 'unsupported',
       authorized: false,
-      serviceInstalled: false
+      serviceReady: false
     }
   }
 
