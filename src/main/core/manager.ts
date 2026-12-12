@@ -57,14 +57,28 @@ import {
   type CoreOutputSession
 } from './coreLog'
 import { formatControllerEndpoint, type ControllerEndpoint } from './controller'
-import { buildCoreEnv, launchDirectCore, type CoreProcessLease } from './launcher'
+import { defaultHelperClient, LINUX_HELPER_SOCKET_PATH } from './helperClient'
+import {
+  attachHelperCore,
+  buildCoreEnv,
+  launchDirectCore,
+  launchHelperCore,
+  type CoreProcessLease
+} from './launcher'
+import { BLESSED_SPECIFIC_CORE_DIR, hasCoreCapabilities } from './linuxElevation'
 import { generateProfile } from './factory'
 import { syncControlDnsAfterApply, type DnsOverrideGuardResult } from './dnsOverrideGuard'
 import { syncSmartModelToTestDir } from './smartModel'
 import {
   checkAdminRestartForTun as checkAdminRestartForTunWithRestart,
   getSessionAdminStatus,
-  setStopCoreBeforeAdminRestart
+  isLinuxServiceCoreAuthorized,
+  isValidCoreName,
+  resolveLinuxTunMode,
+  revokeTunPermissions as revokeLinuxTunPermissions,
+  setStopCoreBeforeAdminRestart,
+  uninstallTunService as uninstallLinuxTunService,
+  validateTunPermissionsOnStartup
 } from './permissions'
 import {
   cleanupSocketFile,
@@ -92,8 +106,10 @@ export {
   showTunPermissionDialog,
   showErrorDialog,
   checkTunPermissions,
-  manualGrantCorePermition
+  manualGrantCorePermition,
+  getTunElevationStatus
 } from './permissions'
+export { isElevationCancelledError, submitSudoPassword } from './linuxElevation'
 
 export { getDefaultDevice } from './dns'
 
@@ -110,7 +126,8 @@ const tunRecoveryDelay = 2000
 const tunOfflineMaxChecks = 5
 const tunDuplicateLineWindowMs = 500
 const coreStartupLogsConnectTimeoutMs = 1000
-const coreProcessNames = ['mihomo', 'mihomo-alpha', 'mihomo-smart'] as const
+const coreInitialProviderFallbackMs = 1500
+const coreProcessNames = ['mihomo', 'mihomo-alpha', 'mihomo-smart', 'mihomo-specific'] as const
 const tailscaleAuthNotificationKeyPrefix = 'tailscale-auth:'
 
 interface TunErrorHandler {
@@ -120,8 +137,10 @@ interface TunErrorHandler {
 
 let activeLease: CoreProcessLease | null = null
 let activeLeaseUnsubscribe: (() => void) | null = null
+let activeDirectLeaseHasLinuxCaps = false
 let activeOutputSession: CoreOutputSession | null = null
 let isRestarting = false
+let isUninstallingService = false
 let coreOperationPhase: 'initializing' | 'ready' | 'blocked' | 'shutting-down' = 'ready'
 let coreOperationTail: Promise<void> = Promise.resolve()
 let pendingRestart: Promise<void> | null = null
@@ -144,7 +163,7 @@ const tailscaleAuthKeysByName = new Map<string, Set<string>>()
 // 文件监听器
 let coreWatcher: ChokidarWatcher | null = null
 
-type CoreStartupMode = 'log' | 'post-up'
+type CoreStartupMode = 'log' | 'post-up' | 'attach'
 
 interface CoreStartupHook {
   hookDir: string
@@ -161,6 +180,29 @@ interface CoreHookWaiter {
 
 export function hasCoreProcess(): boolean {
   return Boolean(activeLease?.isRunning())
+}
+
+export async function needsCoreRestartForTun(): Promise<boolean> {
+  if (process.platform !== 'linux' || !hasCoreProcess()) return false
+  const { core = 'mihomo' } = await getAppConfig()
+  const corePath = mihomoCorePath(core)
+  const mode = await resolveLinuxTunMode(core, corePath)
+  if (mode === 'service') {
+    return activeLease?.owner !== 'helper' && (await isLinuxServiceCoreAuthorized(core, corePath))
+  }
+  if (mode === 'capability') {
+    return (
+      (activeLease?.owner !== 'direct' || !activeDirectLeaseHasLinuxCaps) &&
+      (await hasCoreCapabilities(corePath))
+    )
+  }
+  return false
+}
+
+async function shouldUseLinuxHelper(core: string, corePath: string): Promise<boolean> {
+  if (process.platform !== 'linux' || !isValidCoreName(core)) return false
+  if ((await resolveLinuxTunMode(core, corePath)) !== 'service') return false
+  return isLinuxServiceCoreAuthorized(core, corePath)
 }
 
 export function beginCoreInitialization(): void {
@@ -407,11 +449,15 @@ async function stopPidFileCore(): Promise<void> {
 export function initCoreWatcher(): void {
   if (coreWatcher) return
 
-  // 内核自我升级会在自身所在目录建 meta-update：随包内核在 sidecar，指定版本内核在数据目录
-  coreWatcher = chokidar.watch(
-    [path.join(mihomoCoreDir(), 'meta-update'), path.join(specificCoreDir(), 'meta-update')],
-    {}
-  )
+  // 内核自我升级会在自身所在目录建 meta-update：随包内核在 sidecar，指定版本内核在数据目录（Linux Helper 下在受控目录）
+  const watchTargets = [
+    path.join(mihomoCoreDir(), 'meta-update'),
+    path.join(specificCoreDir(), 'meta-update')
+  ]
+  if (process.platform === 'linux') {
+    watchTargets.push(path.join(BLESSED_SPECIFIC_CORE_DIR, 'meta-update'))
+  }
+  coreWatcher = chokidar.watch(watchTargets, {})
   coreWatcher.on('unlinkDir', async () => {
     // 等待核心自我更新完成，避免与核心自动重启产生竞态
     await new Promise((resolve) => setTimeout(resolve, 3000))
@@ -460,10 +506,12 @@ export const getMihomoControllerEndpoint = (): ControllerEndpoint => {
 
 // 核心配置接口
 interface CoreConfig {
+  coreName: string
   corePath: string
   workDir: string
   safePath?: string
   controllerEndpoint: ControllerEndpoint
+  useHelper: boolean
   logLevel: LogLevel
   startupLogLevelOverridden: boolean
   tunEnabled: boolean
@@ -492,8 +540,11 @@ async function prepareCore(detached: boolean, skipStop = false): Promise<CoreCon
   } = appConfig
 
   const { 'log-level': logLevel = 'info' as LogLevel, tun } = mihomoConfig
+  const corePath = mihomoCorePath(core)
+  const useHelper = !detached && (await shouldUseLinuxHelper(core, corePath))
 
-  const startupMode: CoreStartupMode = coreStartupMode === 'post-up' ? 'post-up' : 'log'
+  const startupMode: CoreStartupMode =
+    !useHelper && coreStartupMode === 'post-up' ? 'post-up' : 'log'
   const ensureStartupLogLevel = !detached && startupMode === 'log'
   const normalizedLogLevel = normalizeCoreLogLevel(logLevel)
 
@@ -532,20 +583,23 @@ async function prepareCore(detached: boolean, skipStop = false): Promise<CoreCon
   }
 
   const controllerEndpoint = buildDirectControllerEndpoint()
-  managerLogger.info(`Using controller endpoint: ${formatControllerEndpoint(controllerEndpoint)}`)
-
-  if (controllerEndpoint.type === 'pipe') {
-    await validateWindowsPipeAccess(controllerEndpoint.pipePath)
+  if (!useHelper) {
+    managerLogger.info(`Using controller endpoint: ${formatControllerEndpoint(controllerEndpoint)}`)
+    if (controllerEndpoint.type === 'pipe') {
+      await validateWindowsPipeAccess(controllerEndpoint.pipePath)
+    }
   }
 
   const startupHook =
-    !detached && startupMode === 'post-up' ? await createCoreStartupHook() : undefined
+    !detached && !useHelper && startupMode === 'post-up' ? await createCoreStartupHook() : undefined
 
   return {
-    corePath: mihomoCorePath(core),
+    coreName: core,
+    corePath,
     workDir: diffWorkDir ? mihomoProfileWorkDir(current) : mihomoWorkDir(),
     safePath: diffWorkDir ? mihomoWorkDir() : undefined,
     controllerEndpoint,
+    useHelper,
     logLevel: effectiveLogLevel,
     startupLogLevelOverridden,
     tunEnabled: tun?.enable ?? false,
@@ -559,12 +613,15 @@ async function prepareCore(detached: boolean, skipStop = false): Promise<CoreCon
   }
 }
 
-function launchCoreLease(config: CoreConfig): CoreProcessLease {
+async function launchCoreLease(config: CoreConfig): Promise<CoreProcessLease> {
   const {
+    coreName,
     corePath,
     workDir,
     safePath,
     controllerEndpoint,
+    useHelper,
+    tunEnabled,
     cpuPriority,
     ageSecretKey,
     detached,
@@ -572,11 +629,39 @@ function launchCoreLease(config: CoreConfig): CoreProcessLease {
     startupHook
   } = config
 
+  if (useHelper && isValidCoreName(coreName)) {
+    managerLogger.info(`Launching core "${coreName}" via Linux helper (startup mode: log)`)
+    try {
+      const lease = await launchHelperCore({
+        coreName,
+        workDir,
+        safePath,
+        ageSecretKey
+      })
+      activeDirectLeaseHasLinuxCaps = false
+      managerLogger.info(
+        `Helper core started, PID: ${lease.pid}, controller: ${formatControllerEndpoint(lease.controller)}`
+      )
+      return lease
+    } catch (error) {
+      if (tunEnabled) {
+        throw error
+      }
+      managerLogger.warn(
+        'Helper launch failed while TUN is disabled; falling back to direct core',
+        error
+      )
+    }
+  }
+
   if (startupHook) {
     managerLogger.info(`Core startup mode: post-up, post-up command: ${startupHook.postUpCommand}`)
   } else if (!detached) {
     managerLogger.info(`Core startup mode: ${startupMode}`)
   }
+
+  activeDirectLeaseHasLinuxCaps =
+    process.platform === 'linux' && !detached ? await hasCoreCapabilities(corePath) : false
 
   return launchDirectCore({
     corePath,
@@ -593,6 +678,12 @@ function launchCoreLease(config: CoreConfig): CoreProcessLease {
 
 export interface CompleteCoreStartupOptions {
   restoreLogLevel?: boolean
+  notifyDataUpdated?: boolean
+}
+
+function notifyRendererCoreDataUpdated(): void {
+  mainWindow?.webContents.send('groupsUpdated')
+  mainWindow?.webContents.send('rulesUpdated')
 }
 
 // 内核就绪后的收尾。Gist 同步要经本地代理请求 GitHub 两次，慢的时候要好几秒，而界面刷新并不依赖它：
@@ -601,7 +692,7 @@ export async function completeCoreStartup(
   logLevel: LogLevel,
   options: CompleteCoreStartupOptions = {}
 ): Promise<void> {
-  const { restoreLogLevel = true } = options
+  const { restoreLogLevel = true, notifyDataUpdated = true } = options
   const gistSync = uploadRuntimeConfigIfChanged().catch((error) => {
     managerLogger.warn('Failed to sync runtime config to Gist', error)
   })
@@ -610,8 +701,9 @@ export async function completeCoreStartup(
       await patchMihomoConfig({ 'log-level': logLevel })
     }
   } finally {
-    mainWindow?.webContents.send('groupsUpdated')
-    mainWindow?.webContents.send('rulesUpdated')
+    if (notifyDataUpdated) {
+      notifyRendererCoreDataUpdated()
+    }
   }
   await gistSync
 }
@@ -743,11 +835,20 @@ function setupCoreListeners(
   let sawApiReady = false
   let sawInitialProviderReady = false
   let startupCompletionStarted = false
+  let controllerReadyPromise: Promise<void> | null = null
   let apiStreamsPromise: Promise<void> | null = null
+  let providerFallbackTimer: NodeJS.Timeout | undefined
   let resolveCompletionPromise!: () => void
   const completionPromise = new Promise<void>((res) => {
     resolveCompletionPromise = res
   })
+
+  const clearProviderFallbackTimer = (): void => {
+    if (providerFallbackTimer) {
+      clearTimeout(providerFallbackTimer)
+      providerFallbackTimer = undefined
+    }
+  }
 
   const startupTimer =
     startupMode === 'log'
@@ -778,6 +879,7 @@ function setupCoreListeners(
       return rawOutputSession.closed
     },
     close: () => {
+      clearProviderFallbackTimer()
       rawOutputSession.close()
       resolveCompletionPromise()
     }
@@ -817,10 +919,16 @@ function setupCoreListeners(
     reject(reason)
   }
 
-  const startMihomoApiStreams = async (): Promise<void> => {
+  const ensureControllerReady = async (): Promise<void> => {
     await waitForCoreReady()
     if (!isCurrentAttemptActive()) return
     await getAxios(true)
+  }
+
+  const startMihomoApiStreams = async (
+    readyPromise: Promise<void> = ensureControllerReady()
+  ): Promise<void> => {
+    await readyPromise
     if (!isCurrentAttemptActive()) return
     await Promise.all([
       startMihomoTraffic(),
@@ -871,8 +979,8 @@ function setupCoreListeners(
         return
       }
 
-      if (isRestarting) {
-        managerLogger.info('Core closed during restart, skipping auto-restart')
+      if (isRestarting || isUninstallingService) {
+        managerLogger.info('Core closed during restart or service uninstall, skipping auto-restart')
         rejectStartup(new Error('Core startup was interrupted by restart'))
         return
       }
@@ -904,9 +1012,18 @@ function setupCoreListeners(
       return
     }
     startupCompletionStarted = true
+    clearProviderFallbackTimer()
 
     void (async () => {
       try {
+        if (controllerReadyPromise) {
+          await controllerReadyPromise.catch(() => {})
+        }
+        if (!isCurrentAttemptActive()) return
+        // 控制器可连通且初始 provider 已就绪时立即通知前端拉取代理组，
+        // 避免被后续 WebSocket 建连或阻塞在 Mihomo generalLock 上的 PATCH /configs 拖慢数秒。
+        notifyRendererCoreDataUpdated()
+
         if (apiStreamsPromise) {
           await apiStreamsPromise.catch(() => {})
         }
@@ -918,7 +1035,10 @@ function setupCoreListeners(
         const targetLevel = await resolveCurrentConfiguredLogLevel(logLevel)
         if (!isCurrentAttemptActive()) return
         const shouldRestoreLogLevel = startupLogLevelOverridden || targetLevel !== logLevel
-        await completeCoreStartup(targetLevel, { restoreLogLevel: shouldRestoreLogLevel })
+        await completeCoreStartup(targetLevel, {
+          restoreLogLevel: shouldRestoreLogLevel,
+          notifyDataUpdated: false
+        })
       } catch (error) {
         managerLogger.warn('Failed to complete core startup', error)
       } finally {
@@ -972,7 +1092,7 @@ function setupCoreListeners(
       return
     }
 
-    if (startupMode === 'post-up') {
+    if (startupMode === 'post-up' || startupMode === 'attach') {
       return
     }
 
@@ -992,7 +1112,22 @@ function setupCoreListeners(
     if (isApiReady && !sawApiReady) {
       sawApiReady = true
       resolveStartup([completionPromise])
-      apiStreamsPromise = startMihomoApiStreams()
+      controllerReadyPromise = ensureControllerReady()
+      controllerReadyPromise
+        .then(() => {
+          if (sawInitialProviderReady || startupCompletionStarted || !isCurrentAttemptActive()) {
+            return
+          }
+          providerFallbackTimer = setTimeout(() => {
+            providerFallbackTimer = undefined
+            if (!sawInitialProviderReady && isCurrentAttemptActive()) {
+              sawInitialProviderReady = true
+              maybeRunLogStartupCompletion()
+            }
+          }, coreInitialProviderFallbackMs)
+        })
+        .catch(() => {})
+      apiStreamsPromise = startMihomoApiStreams(controllerReadyPromise)
       apiStreamsPromise.catch((error) => {
         managerLogger.warn('Failed to start Mihomo API streams', error)
       })
@@ -1031,6 +1166,23 @@ function setupCoreListeners(
       .catch(rejectStartup)
   }
 
+  if (startupMode === 'attach') {
+    startMihomoApiStreams()
+      .then(async () => {
+        if (!isCurrentAttemptActive()) {
+          rejectStartup(new Error('Core attach was cancelled during stream setup'))
+          return
+        }
+        const targetLevel = await resolveCurrentConfiguredLogLevel(logLevel)
+        if (!isCurrentAttemptActive()) {
+          rejectStartup(new Error('Core attach was cancelled before completion'))
+          return
+        }
+        resolveStartup([completeCoreStartup(targetLevel, { restoreLogLevel: false })])
+      })
+      .catch(rejectStartup)
+  }
+
   cancelActiveStartup = (reason) => rejectStartup(reason)
 }
 
@@ -1038,26 +1190,14 @@ interface CoreStartAttempt {
   readiness: Promise<Promise<void>[]>
 }
 
-async function startCoreInternal(detached = false, skipStop = false): Promise<CoreStartAttempt> {
-  ensureNotShuttingDown()
-  clearTailscaleAuthNotifications()
-  const config = await prepareCore(detached, skipStop)
-  ensureNotShuttingDown()
-  const hookWaiter = config.startupHook ? createCoreHookWaiter(config.startupHook) : undefined
-  const lease = launchCoreLease(config)
-  activeLease = lease
-
-  if (detached) {
-    managerLogger.info(
-      `Core process detached successfully on ${process.platform}, PID: ${lease.pid}`
-    )
-    return { readiness: Promise.resolve([new Promise(() => {})]) }
-  }
-
+function createCoreReadinessAttempt(
+  lease: CoreProcessLease,
+  config: CoreConfig,
+  hookWaiter?: CoreHookWaiter
+): CoreStartAttempt {
   const readiness = new Promise<Promise<void>[]>((resolve, reject) => {
     setupCoreListeners(lease, config, hookWaiter, resolve, reject)
   }).then(async (value) => {
-    // API 就绪后同步本次 DNS 保护结果。
     try {
       await syncControlDnsAfterApply(config.dnsGuard)
     } catch (error) {
@@ -1074,10 +1214,120 @@ async function startCoreInternal(detached = false, skipStop = false): Promise<Co
       if (cancelActiveStartup === activeCancel) cancelActiveStartup = null
     }
   )
+  return { readiness }
+}
 
-  return {
-    readiness
+async function tryAttachExistingHelperCore(): Promise<CoreStartAttempt | null> {
+  if (process.platform !== 'linux' || !existsSync(LINUX_HELPER_SOCKET_PATH)) {
+    return null
   }
+
+  const status = await defaultHelperClient.status().catch(() => null)
+  if (!status || status.state !== 'running_detached' || !status.session) {
+    return null
+  }
+
+  const detachedSession = status.session
+  const [appConfig, mihomoConfig] = await Promise.all([getAppConfig(), getControledMihomoConfig()])
+  const {
+    core = 'mihomo',
+    autoSetDNS = true,
+    diffWorkDir = false,
+    mihomoCpuPriority = 'PRIORITY_NORMAL'
+  } = appConfig
+  const corePath = mihomoCorePath(core)
+
+  if (detachedSession.coreName !== core || !(await shouldUseLinuxHelper(core, corePath))) {
+    managerLogger.info(
+      `Stopping detached helper core "${detachedSession.coreName}" because current config uses "${core}"`
+    )
+    await defaultHelperClient.stop(detachedSession.sessionId).catch((error) => {
+      managerLogger.warn('Failed to stop mismatched detached helper core', error)
+    })
+    return null
+  }
+
+  try {
+    await ensureRuntimeFiles()
+    await stopPidFileCore()
+    await manageSmartOverride()
+    const generated = await generateProfile(undefined, { ensureStartupLogLevel: false })
+    ensureNotShuttingDown()
+
+    const lease = await attachHelperCore(detachedSession)
+    if (coreOperationPhase === 'shutting-down') {
+      await lease.stop({ timeoutMs: coreShutdownTimeout }).catch(() => {})
+      ensureNotShuttingDown()
+    }
+    activeLease = lease
+    activeDirectLeaseHasLinuxCaps = false
+
+    // Probe controller responsiveness before wiring listeners so a dead detached session
+    // falls back cleanly without holding runCoreOperation across setupCoreListeners.
+    await waitForCoreReady()
+    ensureNotShuttingDown()
+
+    const effectiveLogLevel =
+      generated.effectiveLogLevel ?? normalizeCoreLogLevel(mihomoConfig['log-level'])
+    const config: CoreConfig = {
+      coreName: core,
+      corePath,
+      workDir: diffWorkDir ? mihomoProfileWorkDir(generated.profileId) : mihomoWorkDir(),
+      safePath: diffWorkDir ? mihomoWorkDir() : undefined,
+      controllerEndpoint: lease.controller,
+      useHelper: true,
+      logLevel: effectiveLogLevel,
+      startupLogLevelOverridden: false,
+      tunEnabled: mihomoConfig.tun?.enable ?? false,
+      autoSetDNS,
+      cpuPriority: mihomoCpuPriority,
+      detached: false,
+      startupMode: 'attach',
+      dnsGuard: generated.dnsGuard
+    }
+
+    const attempt = createCoreReadinessAttempt(lease, config)
+    managerLogger.info(`Re-attached to detached helper core "${core}", PID: ${lease.pid}`)
+    return attempt
+  } catch (error) {
+    const shuttingDown = coreOperationPhase === 'shutting-down'
+    const attachedLease = activeLease
+    activeLease = null
+    activeLeaseUnsubscribe?.()
+    activeLeaseUnsubscribe = null
+    if (shuttingDown) {
+      await attachedLease?.stop({ timeoutMs: coreShutdownTimeout }).catch(() => {})
+      throw error
+    }
+    managerLogger.warn('Failed to re-attach detached helper session; restarting fresh core', error)
+    await defaultHelperClient.stop(detachedSession.sessionId).catch(() => {})
+    return null
+  }
+}
+
+async function startCoreInternal(detached = false, skipStop = false): Promise<CoreStartAttempt> {
+  ensureNotShuttingDown()
+  clearTailscaleAuthNotifications()
+  if (!detached && !skipStop) {
+    const attached = await tryAttachExistingHelperCore()
+    if (attached) {
+      return attached
+    }
+  }
+  const config = await prepareCore(detached, skipStop)
+  ensureNotShuttingDown()
+  const hookWaiter = config.startupHook ? createCoreHookWaiter(config.startupHook) : undefined
+  const lease = await launchCoreLease(config)
+  activeLease = lease
+
+  if (detached) {
+    managerLogger.info(
+      `Core process detached successfully on ${process.platform}, PID: ${lease.pid}`
+    )
+    return { readiness: Promise.resolve([new Promise(() => {})]) }
+  }
+
+  return createCoreReadinessAttempt(lease, config, hookWaiter)
 }
 
 // 互斥只覆盖 prepare/spawn；API-ready 等待在队列外进行，避免 close handler 自重启死锁。
@@ -1097,11 +1347,17 @@ export function startCore(detached = false, skipStop = false): Promise<Promise<v
 }
 
 // 启动期唯一的例外入口：安全检查通过后由主流程调用，仍受退出状态保护。
-export function startCoreForStartup(): Promise<Promise<void>[]> {
+export async function startCoreForStartup(): Promise<Promise<void>[]> {
   if (coreOperationPhase === 'blocked') {
     throw new Error('Core startup is unavailable because startup safety checks did not pass')
   }
   ensureNotShuttingDown()
+  if (process.platform === 'linux') {
+    await ensureRuntimeFiles()
+    ensureNotShuttingDown()
+    await validateTunPermissionsOnStartup(restartCore, { skipHotPatch: true })
+    ensureNotShuttingDown()
+  }
   return queueCoreStart()
 }
 
@@ -1117,7 +1373,7 @@ async function stopCoreInternal(force = false, cancelStartup = true): Promise<vo
   const stoppedLease = stopCoreProcessAndStreams(cancelStartup)
 
   try {
-    await stoppedLease?.stop({ timeoutMs: coreShutdownTimeout })
+    await stoppedLease?.stop({ force, timeoutMs: coreShutdownTimeout })
   } catch (error) {
     managerLogger.error(
       `Core PID ${stoppedLease?.pid ?? 'unknown'} refused to exit within ${coreShutdownTimeout}ms`,
@@ -1131,6 +1387,7 @@ async function stopCoreInternal(force = false, cancelStartup = true): Promise<vo
 function stopCoreProcessAndStreams(cancelStartup = true): CoreProcessLease | null {
   const stoppedLease = activeLease
   activeLease = null
+  activeDirectLeaseHasLinuxCaps = false
   activeLeaseUnsubscribe?.()
   activeLeaseUnsubscribe = null
 
@@ -1321,6 +1578,22 @@ export function cancelSystemResumeReload(): void {
 // 保持核心运行
 export async function keepCoreAlive(): Promise<boolean> {
   try {
+    const detachedViaHelper = await runCoreOperation(async () => {
+      if (activeLease?.owner !== 'helper' || !activeLease.isRunning()) {
+        return false
+      }
+      const detachedPid = activeLease.pid
+      const detached = await activeLease.detach()
+      if (detached) {
+        stopCoreProcessAndStreams(true)
+        managerLogger.info(
+          `Core session detached in-place via helper on ${process.platform}, PID: ${detachedPid}`
+        )
+      }
+      return detached
+    })
+    if (detachedViaHelper) return true
+
     await startCore(true)
     return (await activeLease?.detach()) ?? false
   } catch (e) {
@@ -1432,4 +1705,56 @@ export async function checkProfileConfig(
 // 权限检查入口（从 permissions.ts 调用）
 export async function checkAdminRestartForTun(): Promise<void> {
   await checkAdminRestartForTunWithRestart(restartCore)
+}
+
+function notifyTunConfigDisabled(): void {
+  mainWindow?.webContents.send('controledMihomoConfigUpdated')
+  ipcMain.emit('updateTrayMenu')
+  ipcMain.emit('updateFloatingWindow')
+  void import('../resolve/tray').then(({ updateTrayIcon }) => updateTrayIcon()).catch(() => {})
+}
+
+export async function uninstallTunService(): Promise<void> {
+  if (process.platform !== 'linux') return
+  const [{ core = 'mihomo' }, { tun }] = await Promise.all([
+    getAppConfig(),
+    getControledMihomoConfig()
+  ])
+  const mode = await resolveLinuxTunMode(core, mihomoCorePath(core))
+  const usingService = mode === 'service' || activeLease?.owner === 'helper'
+  const wasRunning = hasCoreProcess()
+
+  isUninstallingService = true
+  try {
+    await uninstallLinuxTunService()
+    if (usingService && tun?.enable) {
+      await patchControledMihomoConfig({ tun: { enable: false } }, { skipHotPatch: true })
+      notifyTunConfigDisabled()
+    }
+  } finally {
+    isUninstallingService = false
+  }
+
+  if (pendingRestart) {
+    await pendingRestart
+  } else if (activeLease?.owner === 'helper' || (wasRunning && !hasCoreProcess())) {
+    await restartCore()
+  }
+}
+
+export async function revokeTunPermissions(): Promise<void> {
+  if (process.platform !== 'linux') return
+  const [{ core = 'mihomo' }, { tun }] = await Promise.all([
+    getAppConfig(),
+    getControledMihomoConfig()
+  ])
+  const mode = await resolveLinuxTunMode(core, mihomoCorePath(core))
+  await revokeLinuxTunPermissions()
+  if (mode === 'capability' && tun?.enable) {
+    await patchControledMihomoConfig({ tun: { enable: false } }, { skipHotPatch: true })
+    notifyTunConfigDisabled()
+  }
+  if (activeDirectLeaseHasLinuxCaps && hasCoreProcess()) {
+    await restartCore()
+  }
 }
