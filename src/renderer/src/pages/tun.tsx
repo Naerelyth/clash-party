@@ -1,17 +1,33 @@
-import { Button, Input, Switch, Tab, Tabs } from '@heroui/react'
+import { Button, Chip, Input, Switch, Tab, Tabs, Tooltip } from '@heroui/react'
 import BasePage from '@renderer/components/base/base-page'
 import { showErrorSync } from '@renderer/utils/error-display'
 import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
-import { grantTunPermissions, restartCore, setupFirewall } from '@renderer/utils/ipc'
+import {
+  getTunElevationStatus,
+  grantTunPermissions,
+  restartCore,
+  revokeTunPermissions,
+  setupFirewall,
+  uninstallTunService
+} from '@renderer/utils/ipc'
 import { platform } from '@renderer/utils/init'
 import { ipCIDRValidator } from '@renderer/utils/validate'
-import React, { Key, useState } from 'react'
+import PubSub from 'pubsub-js'
+import React, { Key, useCallback, useEffect, useState } from 'react'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
-import { MdDeleteForever } from 'react-icons/md'
+import { IoIosHelpCircle } from 'react-icons/io'
+import { MdAdminPanelSettings, MdDeleteForever } from 'react-icons/md'
 import { useTranslation } from 'react-i18next'
 import { DEFAULT_MIHOMO_TUN_CONFIG, getDefaultMihomoTunDevice } from '../../../shared/appConfig'
+
+const CORE_VERSION_LABEL_KEYS: Record<string, string> = {
+  mihomo: 'mihomo.stableVersion',
+  'mihomo-alpha': 'mihomo.alphaVersion',
+  'mihomo-smart': 'mihomo.smartVersion',
+  'mihomo-specific': 'mihomo.specificVersion'
+}
 
 const Tun: React.FC = () => {
   const { t } = useTranslation()
@@ -20,6 +36,127 @@ const Tun: React.FC = () => {
   const { autoSetDNS = true } = appConfig || {}
   const { tun } = controledMihomoConfig || {}
   const [loading, setLoading] = useState(false)
+  const [authorizing, setAuthorizing] = useState(false)
+  const [uninstalling, setUninstalling] = useState(false)
+  const [elevationStatus, setElevationStatus] = useState<ITunElevationStatus | null>(null)
+
+  const refreshElevationStatus = useCallback(async (): Promise<void> => {
+    if (platform !== 'linux') return
+    try {
+      setElevationStatus(await getTunElevationStatus())
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshElevationStatus()
+  }, [refreshElevationStatus, appConfig?.core, appConfig?.specificVersion, tun?.enable])
+
+  useEffect(() => {
+    if (platform !== 'linux') return
+    const token = PubSub.subscribe('mihomo-core-changed', () => {
+      void refreshElevationStatus()
+    })
+    return () => {
+      PubSub.unsubscribe(token)
+    }
+  }, [refreshElevationStatus])
+
+  const handleGrantPermissions = async (notificationKey: string): Promise<void> => {
+    setAuthorizing(true)
+    try {
+      await grantTunPermissions()
+      new Notification(t(notificationKey))
+      await restartCore()
+    } catch (e) {
+      if (!String(e).includes('Authentication cancelled')) {
+        showErrorSync(e, t('common.error.coreAuthFailed'))
+      }
+    } finally {
+      setAuthorizing(false)
+      await refreshElevationStatus()
+    }
+  }
+
+  const handleRemovePermissions = async (
+    action: () => Promise<void>,
+    notificationKey: string
+  ): Promise<void> => {
+    setUninstalling(true)
+    try {
+      await action()
+      new Notification(t(notificationKey))
+    } catch (e) {
+      if (!String(e).includes('Authentication cancelled')) {
+        showErrorSync(e, t('common.error.coreAuthFailed'))
+      }
+    } finally {
+      setUninstalling(false)
+      await refreshElevationStatus()
+    }
+  }
+
+  const renderHelpTooltip = (content: string): React.ReactNode => (
+    <Tooltip content={content} placement="bottom-start" className="max-w-xs whitespace-pre-line">
+      <Button isIconOnly size="sm" variant="light" aria-label={content}>
+        <IoIosHelpCircle className="text-lg" />
+      </Button>
+    </Tooltip>
+  )
+
+  const renderElevationActionButton = (options: {
+    kind: 'setup' | 'remove'
+    label: string
+    loading: boolean
+    onPress: () => void
+  }): React.ReactNode => (
+    <Tooltip content={options.label} placement="bottom-end">
+      <Button
+        isIconOnly
+        size="sm"
+        variant="flat"
+        color={options.kind === 'setup' ? 'primary' : 'danger'}
+        aria-label={options.label}
+        className="shrink-0"
+        isDisabled={authorizing || uninstalling}
+        isLoading={options.loading}
+        onPress={options.onPress}
+      >
+        {options.kind === 'setup' ? (
+          <MdAdminPanelSettings className="text-lg" />
+        ) : (
+          <MdDeleteForever className="text-lg" />
+        )}
+      </Button>
+    </Tooltip>
+  )
+  const activeCore = appConfig?.core || elevationStatus?.core || 'mihomo'
+  const activeCoreValue =
+    activeCore === 'mihomo-specific' && appConfig?.specificVersion
+      ? appConfig.specificVersion
+      : t(CORE_VERSION_LABEL_KEYS[activeCore] ?? 'mihomo.stableVersion')
+  const linuxCoreChipLabel = t('tun.linux.coreLabel', { core: activeCoreValue })
+  const linuxModeTooltip = elevationStatus
+    ? elevationStatus.mode === 'unsupported'
+      ? t('tun.error.linuxNosuidUnsupported')
+      : [
+          t('tun.linux.modeTooltip', {
+            mode:
+              elevationStatus.mode === 'service'
+                ? t('tun.linux.modeService')
+                : t('tun.linux.modeCapability')
+          }),
+          elevationStatus.mode === 'service' &&
+          elevationStatus.serviceReady &&
+          !elevationStatus.authorized
+            ? t('tun.linux.specificCoreTooltip')
+            : ''
+        ]
+          .filter(Boolean)
+          .join('\n')
+    : ''
+
   const {
     device = getDefaultMihomoTunDevice(platform),
     stack = DEFAULT_MIHOMO_TUN_CONFIG.stack,
@@ -158,20 +295,76 @@ const Tun: React.FC = () => {
               </Button>
             </SettingItem>
           )}
-          {platform !== 'win32' && (
+          {platform === 'linux' && elevationStatus && (
+            <SettingItem
+              title={t('tun.linux.modeTitle')}
+              actions={renderHelpTooltip(linuxModeTooltip)}
+              divider
+            >
+              <div className="flex items-center gap-2">
+                <Chip size="sm" variant="flat" color="default">
+                  {linuxCoreChipLabel}
+                </Chip>
+                {elevationStatus.mode === 'unsupported' ? (
+                  <Chip size="sm" variant="flat" color="danger">
+                    {t('tun.linux.statusUnsupported')}
+                  </Chip>
+                ) : (
+                  <>
+                    <Chip
+                      size="sm"
+                      variant="flat"
+                      color={elevationStatus.authorized ? 'success' : 'warning'}
+                    >
+                      {elevationStatus.authorized
+                        ? t('tun.linux.statusReady')
+                        : t('tun.linux.statusNotReady')}
+                    </Chip>
+                    {elevationStatus.authorized
+                      ? renderElevationActionButton({
+                          kind: 'remove',
+                          label:
+                            elevationStatus.mode === 'service'
+                              ? t('tun.linux.uninstallService')
+                              : t('tun.linux.revokePermissions'),
+                          loading: uninstalling,
+                          onPress: () =>
+                            void handleRemovePermissions(
+                              elevationStatus.mode === 'service'
+                                ? uninstallTunService
+                                : revokeTunPermissions,
+                              elevationStatus.mode === 'service'
+                                ? 'tun.notifications.serviceUninstallSuccess'
+                                : 'tun.notifications.permissionsRevoked'
+                            )
+                        })
+                      : renderElevationActionButton({
+                          kind: 'setup',
+                          label:
+                            elevationStatus.mode === 'service' && !elevationStatus.serviceReady
+                              ? t('tun.linux.installService')
+                              : t('tun.core.auth'),
+                          loading: authorizing,
+                          onPress: () =>
+                            void handleGrantPermissions(
+                              elevationStatus.mode === 'service' && !elevationStatus.serviceReady
+                                ? 'tun.notifications.serviceInstallSuccess'
+                                : 'tun.notifications.coreAuthSuccess'
+                            )
+                        })}
+                  </>
+                )}
+              </div>
+            </SettingItem>
+          )}
+          {platform === 'darwin' && (
             <SettingItem title={t('tun.core.title')} divider>
               <Button
                 size="sm"
                 color="primary"
-                onPress={async () => {
-                  try {
-                    await grantTunPermissions()
-                    new Notification(t('tun.notifications.coreAuthSuccess'))
-                    await restartCore()
-                  } catch (e) {
-                    showErrorSync(e, t('common.error.coreAuthFailed'))
-                  }
-                }}
+                isDisabled={authorizing}
+                isLoading={authorizing}
+                onPress={() => handleGrantPermissions('tun.notifications.coreAuthSuccess')}
               >
                 {t('tun.core.auth')}
               </Button>
