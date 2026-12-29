@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events'
-import { mkdtempSync, rmSync } from 'fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -44,6 +44,11 @@ class MockBrowserWindow extends EventEmitter {
   isFullScreen = vi.fn(() => this.fullScreen)
   getBounds = vi.fn(() => ({ ...this.bounds }))
   getContentBounds = vi.fn(() => ({ ...this.bounds }))
+  setMinimumSize = vi.fn()
+  setSize = vi.fn((width: number, height: number) => {
+    this.bounds.width = width
+    this.bounds.height = height
+  })
   loadFile = vi.fn(() => Promise.resolve())
   loadURL = vi.fn(() => Promise.resolve())
 
@@ -122,6 +127,7 @@ const h = vi.hoisted(() => ({
   } as Record<string, unknown>,
   getAppConfigImpl: null as null | (() => Promise<Record<string, unknown>>),
   quitWithoutCore: vi.fn(async () => {}),
+  atomicWriteFileSync: vi.fn(),
   dataDir: '',
   autoReady: true
 }))
@@ -167,6 +173,16 @@ vi.mock('./resolve/tray', () => ({
   showDockIcon: vi.fn()
 }))
 vi.mock('./utils/dirs', () => ({ dataDir: () => h.dataDir }))
+vi.mock('./utils/safeFile', async () => {
+  const actual = await vi.importActual<typeof import('./utils/safeFile')>('./utils/safeFile')
+  return {
+    ...actual,
+    atomicWriteFileSync: (...args: Parameters<typeof actual.atomicWriteFileSync>) => {
+      h.atomicWriteFileSync(...args)
+      return actual.atomicWriteFileSync(...args)
+    }
+  }
+})
 vi.mock('./utils/logger', () => ({
   mainWindowLogger: {
     info: vi.fn(async () => {}),
@@ -188,6 +204,7 @@ beforeEach(() => {
   h.autoReady = true
   h.getAppConfigImpl = null
   h.quitWithoutCore.mockReset().mockResolvedValue(undefined)
+  h.atomicWriteFileSync.mockReset()
   h.displays = [
     {
       bounds: { x: 0, y: 0, width: 1920, height: 1080 },
@@ -434,5 +451,144 @@ describe('main window remote desktop & GPU surface recovery', () => {
     expect(fourth.destroyed).toBe(false)
     expect(fourth.visible).toBe(true)
     expect(fourth.webContents.invalidate).toHaveBeenCalled()
+  })
+})
+
+describe('Linux Wayland window state transitions', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('relaxes minimum size on minimize/maximize and restores or clamps after restore/unmaximize', async () => {
+    const winMod = await loadWindowModule('linux')
+    await winMod.createWindow()
+    const win = h.windows[0]
+    vi.useFakeTimers()
+
+    win.minimized = true
+    win.emit('minimize')
+    expect(win.setMinimumSize).toHaveBeenLastCalledWith(0, 0)
+
+    win.minimized = false
+    win.emit('restore')
+    vi.advanceTimersByTime(100)
+    expect(win.setMinimumSize).toHaveBeenLastCalledWith(800, 600)
+
+    win.maximized = true
+    win.emit('maximize')
+    expect(win.setMinimumSize).toHaveBeenLastCalledWith(0, 0)
+
+    win.maximized = false
+    win.bounds = { x: 0, y: 0, width: 420, height: 320 }
+    win.emit('unmaximize')
+    // Transient undersized resize during transition must not overwrite saved normal bounds
+    win.emit('resize')
+    vi.advanceTimersByTime(100)
+
+    expect(win.setMinimumSize).toHaveBeenLastCalledWith(800, 600)
+    expect(win.setSize).toHaveBeenCalledWith(800, 600)
+  })
+
+  it('cancels pending minimum-size restoration when the window is re-maximized or closed', async () => {
+    const winMod = await loadWindowModule('linux')
+    await winMod.createWindow()
+    const win = h.windows[0]
+    vi.useFakeTimers()
+
+    win.maximized = true
+    win.emit('maximize')
+    win.maximized = false
+    win.emit('unmaximize')
+    win.maximized = true
+    win.emit('maximize')
+    vi.advanceTimersByTime(150)
+
+    expect(win.setMinimumSize).not.toHaveBeenCalledWith(800, 600)
+
+    win.maximized = false
+    win.emit('unmaximize')
+    win.destroy()
+    vi.advanceTimersByTime(150)
+
+    expect(win.setMinimumSize).not.toHaveBeenCalledWith(800, 600)
+  })
+})
+
+describe('window state persistence timing (aligned with electron-window-state)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('does not write on close/hide or resize/move, and persists once on closed or exit', async () => {
+    const winMod = await loadWindowModule('win32')
+    await winMod.createWindow()
+    const win = h.windows[0]
+    vi.useFakeTimers()
+
+    win.bounds = { x: 160, y: 120, width: 1120, height: 760 }
+    win.emit('resize')
+    win.emit('move')
+    expect(h.atomicWriteFileSync).not.toHaveBeenCalled()
+
+    vi.advanceTimersByTime(100)
+    expect(h.atomicWriteFileSync).not.toHaveBeenCalled()
+
+    // Hiding via close captures latest bounds into memory without touching disk
+    win.bounds = { x: 200, y: 150, width: 1200, height: 820 }
+    win.close()
+    expect(win.visible).toBe(false)
+    expect(h.atomicWriteFileSync).not.toHaveBeenCalled()
+
+    // Repeated show/hide cycles without state change never write
+    win.show()
+    win.close()
+    expect(h.atomicWriteFileSync).not.toHaveBeenCalled()
+
+    // Actual destruction (closed) persists once; subsequent saveMainWindowState is a no-op
+    win.destroy()
+    expect(h.atomicWriteFileSync).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(readFileSync(path.join(h.dataDir, 'window-state.json'), 'utf-8'))).toEqual({
+      width: 1200,
+      height: 820,
+      x: 200,
+      y: 150,
+      isMaximized: false
+    })
+
+    winMod.saveMainWindowState()
+    expect(h.atomicWriteFileSync).toHaveBeenCalledTimes(1)
+  })
+
+  it('flushes pending debounced resize on hard exit without waiting for debounce delay', async () => {
+    const winMod = await loadWindowModule('win32')
+    await winMod.createWindow()
+    const win = h.windows[0]
+    vi.useFakeTimers()
+
+    win.bounds = { x: 180, y: 140, width: 1280, height: 840 }
+    win.emit('resize')
+    // Exit immediately before 100ms debounce timer fires
+    winMod.saveMainWindowState()
+
+    expect(h.atomicWriteFileSync).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(readFileSync(path.join(h.dataDir, 'window-state.json'), 'utf-8'))).toEqual({
+      width: 1280,
+      height: 840,
+      x: 180,
+      y: 140,
+      isMaximized: false
+    })
+  })
+
+  it('does not overwrite existing window-state.json if exit occurs before any window is created', async () => {
+    const stateFile = path.join(h.dataDir, 'window-state.json')
+    const existing = JSON.stringify({ width: 1440, height: 900, x: 50, y: 50, isMaximized: true })
+    writeFileSync(stateFile, existing)
+
+    const winMod = await loadWindowModule('win32')
+    winMod.saveMainWindowState()
+
+    expect(h.atomicWriteFileSync).not.toHaveBeenCalled()
+    expect(readFileSync(stateFile, 'utf-8')).toBe(existing)
   })
 })

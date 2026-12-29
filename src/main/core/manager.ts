@@ -7,7 +7,7 @@ import path from 'path'
 import { existsSync, watch, type FSWatcher as NodeFSWatcher } from 'fs'
 import chokidar, { type FSWatcher as ChokidarWatcher } from 'chokidar'
 import { app, dialog, ipcMain, net } from 'electron'
-import { mainWindow } from '../window'
+import { mainWindow, saveMainWindowState } from '../window'
 import {
   getAppConfig,
   getControledMihomoConfig,
@@ -1576,6 +1576,7 @@ export async function quitWithoutCore(): Promise<void> {
   if (await Promise.race([switchedToManual, delay(10000, false)])) {
     await managerLogger.info('PAC server stops with the main process, system proxy set to manual')
   }
+  saveMainWindowState()
   // 日志是异步追加写入的，app.exit() 会立即结束进程，不等写完最后几行就会丢失
   await managerLogger.info('Exiting main process, core will continue running in background')
   app.exit()

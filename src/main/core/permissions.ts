@@ -26,7 +26,7 @@ import {
   specificCoreDir
 } from '../utils/dirs'
 import { managerLogger } from '../utils/logger'
-import { mainWindow } from '../window'
+import { mainWindow, saveMainWindowState } from '../window'
 import { checkAdminPrivileges } from './admin'
 import { defaultHelperClient, type HelperCoreName } from './helperClient'
 import {
@@ -517,6 +517,7 @@ export async function restartAsAdmin(forTun: boolean = true): Promise<void> {
     managerLogger.warn('Failed to stop core before restart:', error)
   }
 
+  saveMainWindowState()
   // app.exit() 会跳过 before-quit 清理，系统代理会一直指向已停止的 Core；先关掉，新实例启动后会重新开启
   disableSysProxySync()
   managerLogger.info('Admin rights granted, quitting app for restart')

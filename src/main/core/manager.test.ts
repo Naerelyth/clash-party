@@ -84,7 +84,8 @@ vi.mock('electron', () => ({
   net: { isOnline: () => h.online }
 }))
 vi.mock('../window', () => ({
-  mainWindow: { webContents: { send: (channel: string) => h.events.push(channel) } }
+  mainWindow: { webContents: { send: (channel: string) => h.events.push(channel) } },
+  saveMainWindowState: vi.fn()
 }))
 vi.mock('../config', () => ({
   getAppConfig: h.getAppConfig,

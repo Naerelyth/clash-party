@@ -19,8 +19,16 @@ interface WindowState {
   isMaximized?: boolean
 }
 
+const MIN_WINDOW_WIDTH = 800
+const MIN_WINDOW_HEIGHT = 600
+const WINDOW_STATE_CHANGE_DELAY = 100
+const LINUX_MIN_SIZE_RESTORE_DELAY = 100
+
 // 内存态，最大化期间保留上次普通尺寸（#1954）。
-let windowState: WindowState = { width: 800, height: 600 }
+let windowState: WindowState = { width: MIN_WINDOW_WIDTH, height: MIN_WINDOW_HEIGHT }
+let stateChangeTimer: NodeJS.Timeout | null = null
+// Linux Wayland 在最小化/最大化切换期间临时放开最小尺寸限制，恢复前忽略瞬态 resize 以免脏尺寸污染状态。
+const relaxedMinSizeWindows = new WeakSet<BrowserWindow>()
 
 function windowStateFile(): string {
   return join(dataDir(), 'window-state.json')
@@ -35,13 +43,20 @@ function isValidCoord(n: unknown): n is number {
   return typeof n === 'number' && Number.isInteger(n)
 }
 
+function clearStateChangeTimer(): void {
+  if (stateChangeTimer) {
+    clearTimeout(stateChangeTimer)
+    stateChangeTimer = null
+  }
+}
+
 function loadWindowState(): WindowState {
   try {
     const parsed = JSON.parse(readFileSync(windowStateFile(), 'utf-8')) as Partial<WindowState>
     if (isValidSize(parsed.width) && isValidSize(parsed.height)) {
       return {
-        width: parsed.width,
-        height: parsed.height,
+        width: Math.max(parsed.width, MIN_WINDOW_WIDTH),
+        height: Math.max(parsed.height, MIN_WINDOW_HEIGHT),
         x: isValidCoord(parsed.x) ? parsed.x : undefined,
         y: isValidCoord(parsed.y) ? parsed.y : undefined,
         isMaximized: parsed.isMaximized === true
@@ -50,7 +65,7 @@ function loadWindowState(): WindowState {
   } catch {
     // 缺失/损坏，回退默认
   }
-  return { width: 800, height: 600 }
+  return { width: MIN_WINDOW_WIDTH, height: MIN_WINDOW_HEIGHT }
 }
 
 function isNormalWindow(window: BrowserWindow): boolean {
@@ -62,12 +77,14 @@ function isNormalWindow(window: BrowserWindow): boolean {
 function updateWindowState(window: BrowserWindow, trackBounds = true): void {
   if (window.isDestroyed() || !window.isVisible()) return
   try {
-    if (trackBounds && isNormalWindow(window)) {
+    if (trackBounds && isNormalWindow(window) && !relaxedMinSizeWindows.has(window)) {
       const bounds = window.getContentBounds()
-      windowState.width = bounds.width
-      windowState.height = bounds.height
-      windowState.x = bounds.x
-      windowState.y = bounds.y
+      if (bounds.width >= MIN_WINDOW_WIDTH && bounds.height >= MIN_WINDOW_HEIGHT) {
+        windowState.width = bounds.width
+        windowState.height = bounds.height
+        windowState.x = bounds.x
+        windowState.y = bounds.y
+      }
     }
     if (!window.isMinimized()) {
       windowState.isMaximized = window.isMaximized()
@@ -77,18 +94,20 @@ function updateWindowState(window: BrowserWindow, trackBounds = true): void {
   }
 }
 
+function scheduleUpdateWindowState(window: BrowserWindow): void {
+  clearStateChangeTimer()
+  stateChangeTimer = setTimeout(() => {
+    stateChangeTimer = null
+    updateWindowState(window)
+  }, WINDOW_STATE_CHANGE_DELAY)
+}
+
 function persistWindowState(): void {
   try {
     atomicWriteFileSync(windowStateFile(), JSON.stringify(windowState))
   } catch (error) {
     void mainWindowLogger.error('Failed to persist window state', error)
   }
-}
-
-// 采集 + 落盘。仅关窗/退出/会话结束调用（resize 只入内存）。
-function saveWindowState(window: BrowserWindow): void {
-  updateWindowState(window)
-  persistWindowState()
 }
 
 function isBoundsVisibleOnAnyDisplay(bounds: {
@@ -267,7 +286,6 @@ function revealMainWindow(window: BrowserWindow): void {
 
 function recreateStaleMainWindow(staleWindow: BrowserWindow, restoreMaximized: boolean): void {
   if (mainWindow !== staleWindow || staleWindow.isDestroyed()) return
-  persistWindowState()
   void mainWindowLogger.info(
     'Main window surface marked stale after display or GPU transition, recreating before show'
   )
@@ -342,8 +360,8 @@ async function createWindowInternal(): Promise<void> {
 
   Menu.setApplicationMenu(null)
   mainWindow = new BrowserWindow({
-    minWidth: 800,
-    minHeight: 600,
+    minWidth: MIN_WINDOW_WIDTH,
+    minHeight: MIN_WINDOW_HEIGHT,
     width: savedState.width,
     height: savedState.height,
     x: savedState.x,
@@ -368,11 +386,11 @@ async function createWindowInternal(): Promise<void> {
     }
   })
 
+  setupWindowEvents(mainWindow)
+
   if (savedState.isMaximized && !silentStart) {
     mainWindow.maximize()
   }
-
-  setupWindowEvents(mainWindow)
 
   if (is.dev) {
     mainWindow.webContents.openDevTools()
@@ -490,7 +508,9 @@ function setupWindowEvents(window: BrowserWindow): void {
   })
 
   window.on('close', async (event) => {
-    saveWindowState(window) // 关窗前兜底（#1954）
+    // 与 electron-window-state 对齐：close（隐藏到托盘）仅同步最新几何到内存，不触发磁盘写入
+    clearStateChangeTimer()
+    updateWindowState(window)
 
     event.preventDefault()
     window.hide()
@@ -517,16 +537,73 @@ function setupWindowEvents(window: BrowserWindow): void {
   })
 
   window.on('closed', () => {
+    // 与 electron-window-state 对齐：仅在窗口真正销毁时落盘
+    clearStateChangeTimer()
+    persistWindowState()
     if (mainWindow === window) {
       mainWindow = null
     }
   })
 
-  // 用 resize/move（Wayland 常不触发 resized/moved），只入内存，落盘留给关窗/退出（#1954）
-  window.on('resize', () => updateWindowState(window))
-  window.on('move', () => updateWindowState(window))
-  window.on('maximize', () => updateWindowState(window, false))
-  window.on('unmaximize', () => updateWindowState(window, false))
+  // 用 resize/move（Wayland 常不触发 resized/moved），按 electron-window-state 100ms 防抖仅入内存，
+  // 落盘留给窗口真正销毁（closed）或应用退出（#1954）。
+  window.on('resize', () => scheduleUpdateWindowState(window))
+  window.on('move', () => scheduleUpdateWindowState(window))
+  window.on('maximize', () => {
+    clearStateChangeTimer()
+    updateWindowState(window, false)
+  })
+  window.on('unmaximize', () => {
+    clearStateChangeTimer()
+    updateWindowState(window, false)
+  })
+
+  // Linux Wayland 下携带固定最小尺寸执行最小化/最大化切换可能出现恢复异常，
+  // 进入状态时临时解除最小尺寸限制，恢复稳定后再设回并兜底修正过小尺寸。
+  if (process.platform === 'linux') {
+    let restoreTimeout: NodeJS.Timeout | null = null
+    const clearRestoreTimeout = (): void => {
+      if (restoreTimeout) {
+        clearTimeout(restoreTimeout)
+        restoreTimeout = null
+      }
+    }
+    const relaxMinimumSize = (): void => {
+      clearRestoreTimeout()
+      relaxedMinSizeWindows.add(window)
+      window.setMinimumSize(0, 0)
+    }
+    const scheduleRestoreMinimumSize = (clampBounds: boolean): void => {
+      clearRestoreTimeout()
+      restoreTimeout = setTimeout(() => {
+        restoreTimeout = null
+        if (window.isDestroyed() || window.isMinimized() || window.isMaximized()) return
+        relaxedMinSizeWindows.delete(window)
+        window.setMinimumSize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+
+        if (clampBounds) {
+          const bounds = window.getBounds()
+          if (bounds.width < MIN_WINDOW_WIDTH || bounds.height < MIN_WINDOW_HEIGHT) {
+            window.setSize(
+              Math.max(bounds.width, MIN_WINDOW_WIDTH),
+              Math.max(bounds.height, MIN_WINDOW_HEIGHT)
+            )
+          }
+        }
+        clearStateChangeTimer()
+        updateWindowState(window)
+      }, LINUX_MIN_SIZE_RESTORE_DELAY)
+    }
+
+    window.on('minimize', relaxMinimumSize)
+    window.on('maximize', relaxMinimumSize)
+    window.on('restore', () => scheduleRestoreMinimumSize(false))
+    window.on('unmaximize', () => scheduleRestoreMinimumSize(true))
+    window.on('closed', () => {
+      clearRestoreTimeout()
+      relaxedMinSizeWindows.delete(window)
+    })
+  }
 
   window.webContents.setWindowOpenHandler((details) => {
     if (isHttpUrl(details.url)) {
@@ -633,9 +710,11 @@ export function closeMainWindow(): void {
   mainWindow?.close()
 }
 
-// 退出兜底：硬退出（app.exit）不触发窗口 close（#1954）。
+// 退出兜底：硬退出（app.exit）不触发窗口 closed（#1954）。
 export function saveMainWindowState(): void {
+  clearStateChangeTimer()
   if (mainWindow && !mainWindow.isDestroyed()) {
-    saveWindowState(mainWindow)
+    updateWindowState(mainWindow)
+    persistWindowState()
   }
 }

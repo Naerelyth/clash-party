@@ -56,7 +56,8 @@ vi.mock('../window', () => ({
     return mocks.mainWindow
   },
   createWindow: mocks.createWindow,
-  showMainWindow: mocks.showMainWindow
+  showMainWindow: mocks.showMainWindow,
+  saveMainWindowState: vi.fn()
 }))
 vi.mock('../sys/sysproxy', () => ({ disableSysProxySync: mocks.disableSysProxySync }))
 vi.mock('../config', () => ({
