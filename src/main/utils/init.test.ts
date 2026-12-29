@@ -13,7 +13,6 @@ vi.mock('electron', () => ({
 }))
 vi.mock('../resolve/server', () => ({}))
 vi.mock('../sys/sysproxy', () => ({}))
-vi.mock('../sys/autoRun', () => ({}))
 vi.mock('../config', () => ({}))
 vi.mock('../sys/ssid', () => ({}))
 vi.mock('../sys/resume', () => ({}))

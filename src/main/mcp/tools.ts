@@ -208,7 +208,7 @@ async function approveMutation(summary: string, signal?: AbortSignal): Promise<v
 
 export function createMcpServer(expectedToken?: string, requestSignal?: AbortSignal): McpServer {
   const mcp = new McpServer(
-    { name: 'mihomo-party', version: app.getVersion() },
+    { name: 'clash-party', version: app.getVersion() },
     { capabilities: { tools: {} }, maxToolInputElements: 1000 }
   )
 

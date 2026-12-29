@@ -42,7 +42,7 @@ function archive(content: string): Buffer {
 }
 
 beforeEach(() => {
-  testDir = mkdtempSync(join(tmpdir(), 'mihomo-party-github-test-'))
+  testDir = mkdtempSync(join(tmpdir(), 'clash-party-github-test-'))
   // the bundled sidecar is read-only for the user (root-owned app bundle on macOS/Linux)
   const bundle = join(testDir, 'bundle', 'sidecar')
   mkdirSync(bundle, { recursive: true })

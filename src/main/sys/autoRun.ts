@@ -6,17 +6,14 @@ import { promisify } from 'util'
 import path from 'path'
 import { app } from 'electron'
 import i18next from 'i18next'
-import { dataDir, exePath, homeDir } from '../utils/dirs'
+import { exePath, homeDir } from '../utils/dirs'
 import { managerLogger } from '../utils/logger'
 import { checkAdminPrivileges } from '../core/admin'
 
-const appName = 'mihomo-party'
-// 1.8.2 及更早版本的开机任务不直接启动应用，而是让数据目录里的 mihomo-party-run.exe 去启动当时的 exe。
-// exe 改名或换了安装位置后，这个程序找不到文件，就会在每次开机时弹出 "file does not exist"。
-const legacyRunnerName = 'mihomo-party-run.exe'
+const appName = 'clash-party'
 // 1.x 通过 AppleScript 往 System Events 写登录项，这些旧条目不受 Service Management 管理，
 // 升级后必须单独清理，否则会与新登录项同时生效导致开机启动两次。
-const darwinLegacyLoginItemNames = ['Clash Party', 'Mihomo Party']
+const darwinLegacyLoginItemNames = ['Clash Party']
 
 // 旧登录项清理属于尽力而为：条目不存在、或系统未授予自动化权限时都直接忽略。
 async function removeDarwinLegacyLoginItems(): Promise<void> {
@@ -91,11 +88,11 @@ function isProgramMissing(program: string): boolean {
 }
 
 interface AutoRunTask {
-  state: 'none' | 'legacy' | 'other' | 'current'
+  state: 'none' | 'other' | 'current'
   program: string
 }
 
-// 查询开机任务：不存在、旧版（启动的是失效的旧程序）、启动其他位置的程序（旧安装目录、另一份便携版）或当前程序
+// 查询开机任务：不存在、启动其他位置的程序（旧安装目录、另一份便携版）或当前程序
 async function queryAutoRunTask(): Promise<AutoRunTask> {
   try {
     const { stdout } = await promisify(exec)(
@@ -106,37 +103,9 @@ async function queryAutoRunTask(): Promise<AutoRunTask> {
     const xml = stdout.replace(/\0/g, '')
     const command = xml.match(/<Command>(.*?)<\/Command>/s)?.[1] ?? ''
     const program = command.trim().replace(/^"|"$/g, '')
-    if (xml.includes(legacyRunnerName)) return { state: 'legacy', program }
     return { state: startsCurrentApp(command) ? 'current' : 'other', program }
   } catch {
     return { state: 'none', program: '' }
-  }
-}
-
-// 删除旧版的启动程序，让残留的旧任务静默失败而不是开机弹窗；以管理员运行时顺便把任务改写成启动当前程序
-export async function cleanupLegacyAutoRun(): Promise<void> {
-  if (process.platform !== 'win32') return
-  // 便携版和安装版的数据目录不同，旧程序也可能留在安装版的数据目录里
-  const runners = [...new Set([dataDir(), path.join(app.getPath('appData'), appName)])]
-    .map((dir) => path.join(dir, 'tasks', legacyRunnerName))
-    .filter((runner) => existsSync(runner))
-  if (runners.length === 0) return
-
-  try {
-    if ((await queryAutoRunTask()).state === 'legacy' && (await checkAdminPrivileges())) {
-      await enableAutoRun()
-    }
-  } catch (error) {
-    await managerLogger.warn('Failed to rewrite legacy auto-run task:', error)
-  }
-
-  for (const runner of runners) {
-    try {
-      await rm(runner, { force: true })
-      await managerLogger.info(`Removed legacy auto-run runner: ${runner}`)
-    } catch (error) {
-      await managerLogger.warn('Failed to remove legacy auto-run runner:', error)
-    }
   }
 }
 
@@ -253,12 +222,12 @@ export async function enableAutoRun(): Promise<void> {
   if (process.platform === 'linux') {
     let desktop = `
 [Desktop Entry]
-Name=mihomo-party
+Name=Clash Party
 Exec=${exePath()} %U
 Terminal=false
 Type=Application
-Icon=mihomo-party
-StartupWMClass=mihomo-party
+Icon=${appName}
+StartupWMClass=${appName}
 Comment=Clash Party
 Categories=Utility;
 `

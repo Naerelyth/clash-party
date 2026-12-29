@@ -11,7 +11,7 @@ case "$1" in
     *)
         # fpm maps afterRemove to pacman post_remove(), where $1 is <old_version>
         # and package files have already been removed from /opt/clash-party.
-        if [ ! -e '/opt/clash-party/mihomo-party' ]; then
+        if [ ! -e '/opt/clash-party/clash-party' ]; then
             should_cleanup=true
         fi
         ;;
@@ -19,7 +19,7 @@ esac
 
 if [ "$should_cleanup" = true ]; then
     if type update-alternatives >/dev/null 2>&1; then
-        update-alternatives --remove 'clash-party' '/opt/clash-party/mihomo-party' 2>/dev/null || true
+        update-alternatives --remove 'clash-party' '/opt/clash-party/clash-party' 2>/dev/null || true
     fi
 
     [ -L '/usr/bin/clash-party' ] && rm -f '/usr/bin/clash-party'

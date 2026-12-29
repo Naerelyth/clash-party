@@ -51,7 +51,7 @@ async function loadConfig(tunEnabled: boolean, dnsEnabled = true) {
 const originalPlatform = process.platform
 
 beforeEach(() => {
-  testDir = mkdtempSync(join(tmpdir(), 'mihomo-party-controled-test-'))
+  testDir = mkdtempSync(join(tmpdir(), 'clash-party-controled-test-'))
   vi.clearAllMocks()
   mocks.appConfig = {}
   mocks.setPublicDNS.mockResolvedValue(undefined)

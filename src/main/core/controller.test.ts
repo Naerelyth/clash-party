@@ -14,7 +14,7 @@ describe('ControllerEndpoint utilities', () => {
     }
     const pipeEndpoint: ControllerEndpoint = {
       type: 'pipe',
-      pipePath: '\\\\.\\pipe\\MihomoParty\\mihomo-user-1234'
+      pipePath: '\\\\.\\pipe\\ClashParty\\mihomo-user-1234'
     }
     const tcpA: ControllerEndpoint = {
       type: 'tcp',
@@ -39,14 +39,12 @@ describe('ControllerEndpoint utilities', () => {
     ])
 
     expect(controllerEndpointKey(pipeEndpoint)).toBe(
-      'pipe:\\\\.\\pipe\\MihomoParty\\mihomo-user-1234'
+      'pipe:\\\\.\\pipe\\ClashParty\\mihomo-user-1234'
     )
-    expect(formatControllerEndpoint(pipeEndpoint)).toBe(
-      '\\\\.\\pipe\\MihomoParty\\mihomo-user-1234'
-    )
+    expect(formatControllerEndpoint(pipeEndpoint)).toBe('\\\\.\\pipe\\ClashParty\\mihomo-user-1234')
     expect(controllerCliArgs(pipeEndpoint)).toEqual([
       '-ext-ctl-pipe',
-      '\\\\.\\pipe\\MihomoParty\\mihomo-user-1234'
+      '\\\\.\\pipe\\ClashParty\\mihomo-user-1234'
     ])
 
     // Secret changes must invalidate endpoint cache keys, while formatted log strings must never leak secrets

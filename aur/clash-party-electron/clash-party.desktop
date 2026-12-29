@@ -1,10 +1,10 @@
 [Desktop Entry]
 Name=Clash Party
-Exec=mihomo-party %U
+Exec=clash-party %U
 Terminal=false
 Type=Application
-Icon=mihomo-party
-StartupWMClass=mihomo-party
+Icon=clash-party
+StartupWMClass=clash-party
 MimeType=x-scheme-handler/clash;x-scheme-handler/mihomo;
 Comment=Clash Party
 Categories=Utility;

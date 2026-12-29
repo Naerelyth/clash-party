@@ -7,7 +7,7 @@ let tmpRoot = ''
 let appDataDir = ''
 let exeDir = ''
 let packaged = false
-let appName = 'mihomo-party'
+let appName = 'clash-party'
 let devMode = true
 let paths: Record<string, string> = {}
 const setPath = vi.fn((name: string, value: string) => {
@@ -49,10 +49,10 @@ beforeEach(() => {
   exeDir = path.join(tmpRoot, 'runtime', 'Electron.app', 'Contents', 'MacOS')
   packaged = false
   devMode = true
-  appName = 'mihomo-party'
+  appName = 'clash-party'
   paths = {
     appData: appDataDir,
-    userData: path.join(appDataDir, 'mihomo-party'),
+    userData: path.join(appDataDir, 'clash-party'),
     home: path.join(tmpRoot, 'home'),
     exe: path.join(exeDir, 'Electron')
   }
@@ -75,9 +75,9 @@ describe('configureAppPaths', () => {
     const { configureAppPaths } = await import('./dirs')
     configureAppPaths()
 
-    expect(setName).toHaveBeenCalledWith('mihomo-party-dev')
-    expect(paths.userData).toBe(path.join(appDataDir, 'mihomo-party-dev'))
-    expect(paths.sessionData).toBe(path.join(appDataDir, 'mihomo-party-dev', 'cache'))
+    expect(setName).toHaveBeenCalledWith('clash-party-dev')
+    expect(paths.userData).toBe(path.join(appDataDir, 'clash-party-dev'))
+    expect(paths.sessionData).toBe(path.join(appDataDir, 'clash-party-dev', 'cache'))
   })
 
   it('leaves packaged stable and dev-release builds on production paths', async () => {
@@ -86,8 +86,8 @@ describe('configureAppPaths', () => {
     configureAppPaths()
 
     expect(setName).not.toHaveBeenCalled()
-    expect(paths.userData).toBe(path.join(appDataDir, 'mihomo-party'))
-    expect(paths.sessionData).toBe(path.join(appDataDir, 'mihomo-party', 'cache'))
+    expect(paths.userData).toBe(path.join(appDataDir, 'clash-party'))
+    expect(paths.sessionData).toBe(path.join(appDataDir, 'clash-party', 'cache'))
   })
 
   it('keeps portable userData precedence over local development isolation', async () => {
@@ -95,7 +95,7 @@ describe('configureAppPaths', () => {
     const { configureAppPaths } = await import('./dirs')
     configureAppPaths()
 
-    expect(setName).toHaveBeenCalledWith('mihomo-party-dev')
+    expect(setName).toHaveBeenCalledWith('clash-party-dev')
     expect(paths.userData).toBe(path.join(exeDir, 'data'))
     expect(paths.sessionData).toBe(path.join(exeDir, 'data', 'cache'))
     expect(setPath).toHaveBeenLastCalledWith('sessionData', path.join(exeDir, 'data', 'cache'))
@@ -172,7 +172,7 @@ describe('mihomoCorePath for the specific-version core (#1269)', () => {
     const { mihomoCorePath, mihomoCoreDir, specificCoreDir } = await import('./dirs')
 
     expect(mihomoCoreDir()).toBe(path.join(tmpRoot, 'app', 'resources', 'sidecar'))
-    expect(specificCoreDir()).toBe(path.join(appDataDir, 'mihomo-party', 'cores'))
+    expect(specificCoreDir()).toBe(path.join(appDataDir, 'clash-party', 'cores'))
     expect(mihomoCorePath('mihomo-specific')).toBe(path.join(specificCoreDir(), fileName))
     expect(path.dirname(mihomoCorePath('mihomo'))).toBe(mihomoCoreDir())
     expect(path.dirname(mihomoCorePath('mihomo-smart'))).toBe(mihomoCoreDir())

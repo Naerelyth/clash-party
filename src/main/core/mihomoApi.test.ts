@@ -354,13 +354,13 @@ describe('mihomoLogs observer subscription and renderer filtering', () => {
     // 2. Pipe endpoint
     h.controllerEndpoint = {
       type: 'pipe',
-      pipePath: '\\\\.\\pipe\\MihomoParty\\mihomo-user-99'
+      pipePath: '\\\\.\\pipe\\ClashParty\\mihomo-user-99'
     }
     await getAxios()
     expect(h.axiosConfigs.at(-1)).toEqual(
       expect.objectContaining({
         baseURL: 'http://localhost',
-        socketPath: '\\\\.\\pipe\\MihomoParty\\mihomo-user-99'
+        socketPath: '\\\\.\\pipe\\ClashParty\\mihomo-user-99'
       })
     )
     await startMihomoLogs()

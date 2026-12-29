@@ -729,7 +729,7 @@ export async function createProfile(
       requestHeaders: requestHeaders as FetchOptions['requestHeaders'],
       url: profileUrl,
       mixedPort,
-      userAgent: item.userAgent || userAgent || `mihomo.party/v${app.getVersion()} (clash.meta)`,
+      userAgent: item.userAgent || userAgent || `clash.party/v${app.getVersion()} (clash.meta)`,
       ageSecretKey: newItem.ageSecretKey,
       authToken: item.authToken,
       substore: newItem.substore || false,
@@ -841,7 +841,7 @@ export async function getProfileImportInfo(
     }
   }
   headers['User-Agent'] =
-    item.userAgent || userAgent || `mihomo.party/v${app.getVersion()} (clash.meta)`
+    item.userAgent || userAgent || `clash.party/v${app.getVersion()} (clash.meta)`
   headers['Accept-Encoding'] = 'identity'
   if (item.authToken) headers.Authorization = item.authToken
   let requestUrl = item.url
@@ -948,7 +948,7 @@ export async function validateProfileCandidate(
   content: string,
   opts: CheckProfileOptions & { globalOverrideIds?: string[] } = {}
 ): Promise<void> {
-  const candidateDir = await mkdtemp(join(tmpdir(), 'mihomo-party-profile-'))
+  const candidateDir = await mkdtemp(join(tmpdir(), 'clash-party-profile-'))
   const candidatePath = join(candidateDir, 'config.yaml')
 
   try {

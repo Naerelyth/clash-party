@@ -207,7 +207,7 @@
   "settings.webui.updateFailed": "Falha ao atualizar o painel",
   "settings.webui.invalidController": "Endereço do controlador externo inválido",
   "mihomo.userAgent": "User Agent da assinatura",
-  "mihomo.userAgentPlaceholder": "Padrão: mihomo.party/v{{version}} (clash.meta)",
+  "mihomo.userAgentPlaceholder": "Padrão: clash.party/v{{version}} (clash.meta)",
   "mihomo.delayTest.url": "URL do teste de latência",
   "mihomo.delayTest.urlPlaceholder": "Padrão: https://www.gstatic.com/generate_204",
   "mihomo.delayTest.concurrency": "Simultaneidade do teste de latência",
